@@ -111,6 +111,9 @@ async function loadFile(file) {
   $('mb-artist').value = tags.albumArtist || tags.artist || (parts.length > 1 ? parts[0] : '');
   $('mb-album').value = tags.album || (parts.length > 1 ? parts.slice(1).join(' - ') : base);
   $('mb-results').textContent = '';
+  mbResults = [];
+  $('mb-box').open = true;
+  const lookup = mbSearch(); // läuft parallel zur Pegelanalyse
 
   const kbps = Math.round((frameBytes(mp3, 0, mp3.frameCount).length * 8) / mp3.duration / 1000);
   $('file-info').textContent =
@@ -142,6 +145,8 @@ async function loadFile(file) {
     $('silence-hint').textContent = 'Pegelanalyse nicht möglich – setze die Schnitte per Zeitmarken oder Cue-Datei.';
   }
   drawWave();
+  await lookup;
+  autoApply(mp3);
 }
 
 // ---------- Cover ----------
@@ -670,11 +675,25 @@ function renderMbResults() {
   }
 }
 
-async function mbApply(r) {
+/** Nach dem Laden: eindeutig passende Ausgabe automatisch übernehmen. */
+function autoApply(mp3) {
+  if (state.mp3 !== mp3 || !mbResults.length) return;
+  renderMbResults(); // ✓-Markierungen zur aktuellen Stückzahl
+  const good = mbResults.filter((r) => r.score >= 90);
+  const best = good.find((r) => r.trackCount === state.tracks.length) || (good[0]?.score === 100 ? good[0] : null);
+  if (best) mbApply(best, true);
+}
+
+async function mbApply(r, auto = false) {
   mbStatus(`Lade «${r.title}» …`);
   document.querySelectorAll('#mb-results button').forEach((b) => (b.disabled = true));
   try {
     const rel = await loadRelease(r.id);
+    const relTotal = rel.tracks.reduce((n, t) => n + t.length, 0);
+    if (auto && relTotal > 0 && Math.abs(relTotal - state.mp3.duration) / state.mp3.duration > 0.1) {
+      mbStatus('Keine sicher passende Ausgabe gefunden – bitte unten die richtige antippen.');
+      return;
+    }
     $('f-albumartist').value = rel.albumArtist;
     $('f-album').value = rel.album;
     if (rel.year) $('f-year').value = rel.year;
@@ -710,7 +729,8 @@ async function mbApply(r) {
     mbStatus(notes.join(' ') + ' Lade Cover …');
     const cover = await loadCover(rel.id, rel.releaseGroup);
     if (cover) setCover(cover);
-    mbStatus(notes.join(' ') + (cover ? ' Cover übernommen.' : ' Kein Cover gefunden.'));
+    const prefix = auto ? `Automatisch übernommen: «${rel.album}» (${rel.year || 'o. J.'}). Falsche Ausgabe? Unten eine andere antippen. ` : '';
+    mbStatus(prefix + notes.join(' ') + (cover ? ' Cover übernommen.' : ' Kein Cover gefunden.'));
   } catch (e) {
     mbStatus(e.message.startsWith('MusicBrainz') ? e.message : 'Laden fehlgeschlagen (offline?).');
   } finally {

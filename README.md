@@ -15,7 +15,8 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
   - **Cue-Datei** (inkl. Album, Künstler, Genre, Jahr),
   - Tippen in die **Wellenform** (rastet auf die leiseste Stelle in der Nähe ein).
 - **Metadaten & Cover automatisch** aus [MusicBrainz](https://musicbrainz.org) und dem Cover Art Archive:
-  Album suchen, passende Ausgabe antippen → Albumkünstler, Album, Jahr, Genre, alle Titel (inkl. Gastkünstler)
+  Nach dem Laden wird automatisch gesucht (Begriffe aus den Tags oder dem Dateinamen «Künstler - Album.mp3»);
+  eine eindeutig passende Ausgabe wird direkt übernommen, sonst passende Ausgabe antippen → Albumkünstler, Album, Jahr, Genre, alle Titel (inkl. Gastkünstler)
   und Cover werden eingesetzt. Stimmt die Anzahl der Stücke nicht, werden die Schnitte aus den Tracklängen
   berechnet und auf die nächste Pause eingerastet. Übertragen werden nur die Suchbegriffe, nie die Audiodatei.
 - **Vorhören** jedes Stücks genau so, wie es geschnitten wird.
