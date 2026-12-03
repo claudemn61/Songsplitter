@@ -1,0 +1,613 @@
+import { analyzeMp3, timeToFrame, frameBytes, makeInfoFrame } from './mp3.js';
+import { readId3, buildId3 } from './id3.js';
+import { makeZip } from './zip.js';
+import { parseTime, formatTime, parseTracklist, parseCue, readTextFile } from './tracklist.js';
+import { computeLevels, findSilenceCuts, WINDOW } from './levels.js';
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  file: null,
+  mp3: null,
+  levels: null,
+  tracks: [], // {start, title, artist}
+  cover: null, // {mime, data}
+  built: null,
+  playing: -1,
+  playUrl: null,
+};
+
+// ---------- Hilfsfunktionen ----------
+
+function showError(msg) {
+  const el = $('error');
+  el.textContent = msg;
+  el.hidden = !msg;
+  if (msg) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function setProgress(el, frac) {
+  el.hidden = frac == null;
+  if (frac != null) el.firstElementChild.style.width = `${Math.round(frac * 100)}%`;
+}
+
+function mb(n) {
+  return (n / 1048576).toFixed(1).replace('.', ',') + ' MB';
+}
+
+function sanitize(name) {
+  return (
+    name
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .slice(0, 100) || 'Ohne Titel'
+  );
+}
+
+function albumFields() {
+  return {
+    albumArtist: $('f-albumartist').value.trim(),
+    album: $('f-album').value.trim(),
+    genre: $('f-genre').value.trim(),
+    year: $('f-year').value.trim(),
+    comment: $('f-comment').value.trim(),
+  };
+}
+
+function invalidate() {
+  if (state.built) {
+    URL.revokeObjectURL($('zip-link').href);
+    state.built = null;
+  }
+  $('export-actions').hidden = true;
+  $('build').hidden = false;
+}
+
+// ---------- Datei laden ----------
+
+async function loadFile(file) {
+  showError('');
+  stopPlayback();
+  invalidate();
+  state.file = file;
+  state.levels = null;
+  $('drop-text').textContent = file.name;
+  $('file-info').hidden = false;
+  $('file-info').textContent = 'Lese Datei …';
+  setProgress($('analyze-progress'), 0.1);
+
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch (e) {
+    setProgress($('analyze-progress'), null);
+    showError('Die Datei konnte nicht gelesen werden (zu gross für den Speicher?).');
+    return;
+  }
+  let mp3;
+  try {
+    mp3 = analyzeMp3(bytes);
+  } catch (e) {
+    setProgress($('analyze-progress'), null);
+    $('file-info').textContent = '';
+    showError(e.message);
+    return;
+  }
+  setProgress($('analyze-progress'), null);
+  state.mp3 = mp3;
+
+  const tags = readId3(bytes);
+  $('f-albumartist').value = tags.albumArtist || tags.artist || '';
+  $('f-album').value = tags.album || '';
+  $('f-genre').value = tags.genre || '';
+  $('f-year').value = tags.year || '';
+  $('f-comment').value = tags.comment || '';
+  setCover(tags.cover);
+
+  const kbps = Math.round((frameBytes(mp3, 0, mp3.frameCount).length * 8) / mp3.duration / 1000);
+  $('file-info').textContent =
+    `${formatTime(mp3.duration)} · ${mb(file.size)} · ${mp3.sampleRate / 1000} kHz · ` +
+    `${mp3.channels === 1 ? 'Mono' : 'Stereo'} · ~${kbps} kbit/s${mp3.infoFrame ? ' (VBR-Header)' : ''}`;
+
+  state.tracks = [{ start: 0, title: '', artist: '' }]; // Titel der Gesamtdatei passt nicht zum ersten Stück
+  $('tracklist').value = '';
+  for (const id of ['step-cuts', 'step-tracks', 'step-export']) $(id).hidden = false;
+  renderTracks();
+  drawWave();
+
+  // Pegel für Wellenform und Stille-Erkennung berechnen
+  const lp = $('level-progress');
+  setProgress(lp, 0);
+  $('silence-hint').textContent = 'Analysiere Pegel …';
+  try {
+    const levels = await computeLevels(mp3, (f) => {
+      if (state.mp3 === mp3) setProgress(lp, f);
+    });
+    if (state.mp3 !== mp3) return; // inzwischen andere Datei gewählt
+    state.levels = levels;
+    setProgress(lp, null);
+    updateSilencePreview();
+    // Noch keine Schnitte gesetzt? Dann Vorschlag direkt übernehmen.
+    if (state.tracks.length === 1 && silenceCuts().length) applySilence();
+  } catch (e) {
+    setProgress(lp, null);
+    $('silence-hint').textContent = 'Pegelanalyse nicht möglich – setze die Schnitte per Zeitmarken oder Cue-Datei.';
+  }
+  drawWave();
+}
+
+// ---------- Cover ----------
+
+function setCover(cover) {
+  state.cover = cover && cover.data && cover.data.length ? cover : null;
+  const img = $('cover-img');
+  if (img.src) URL.revokeObjectURL(img.src);
+  if (state.cover) {
+    img.src = URL.createObjectURL(new Blob([state.cover.data], { type: state.cover.mime }));
+    img.hidden = false;
+    $('cover-text').textContent = 'Cover ändern';
+    $('cover-remove').hidden = false;
+  } else {
+    img.removeAttribute('src');
+    img.hidden = true;
+    $('cover-text').textContent = 'Cover wählen';
+    $('cover-remove').hidden = true;
+  }
+  invalidate();
+}
+
+/** Grosse Bilder auf 1000 px verkleinern, damit jedes Stück nicht unnötig wächst. */
+async function prepareCover(file) {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const mime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+  try {
+    const bmp = await createImageBitmap(file);
+    const max = 1000;
+    if (bmp.width <= max && bmp.height <= max && raw.length < 400000) return { mime, data: raw };
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
+    return { mime: 'image/jpeg', data: new Uint8Array(await blob.arrayBuffer()) };
+  } catch {
+    return { mime, data: raw };
+  }
+}
+
+// ---------- Schnitte ----------
+
+function silenceOptions() {
+  return { threshold: Number($('thr').value), minSilence: Number($('minsil').value), minTrack: Number($('mintrack').value) };
+}
+
+function silenceCuts() {
+  if (!state.levels) return [];
+  return findSilenceCuts(state.levels, state.mp3.duration, silenceOptions());
+}
+
+function updateSilencePreview() {
+  const o = silenceOptions();
+  $('thr-out').textContent = `${o.threshold} dB`;
+  $('minsil-out').textContent = `${o.minSilence.toFixed(1)} s`;
+  $('mintrack-out').textContent = `${o.minTrack} s`;
+  if (!state.levels) return;
+  const n = silenceCuts().length;
+  $('silence-hint').textContent = n ? `${n} Pausen gefunden → ${n + 1} Stücke (gestrichelt in der Wellenform).` : 'Keine passenden Pausen gefunden. Schwelle erhöhen oder Min. Pause verkürzen.';
+  drawWave();
+}
+
+function applySilence() {
+  const cuts = silenceCuts();
+  const old = state.tracks;
+  state.tracks = [0, ...cuts].map((start, i) => ({ start, title: old[i]?.title || '', artist: old[i]?.artist || '' }));
+  afterCutsChanged();
+}
+
+function setTracks(list) {
+  if (!list.length) {
+    showError('Keine Zeitmarken gefunden. Format z. B. «3:45 Titel» – eine Zeile pro Stück.');
+    return false;
+  }
+  const dur = state.mp3.duration;
+  list = list.filter((t) => t.start < dur - 0.5);
+  list.sort((a, b) => a.start - b.start);
+  list[0].start = 0; // Der Anfang gehört immer zum ersten Stück
+  const dedup = list.filter((t, i) => i === 0 || t.start - list[i - 1].start > 0.2);
+  state.tracks = dedup.map((t) => ({ start: t.start, title: t.title || '', artist: t.artist || '' }));
+  showError('');
+  afterCutsChanged();
+  return true;
+}
+
+function addCut(t) {
+  const dur = state.mp3.duration;
+  if (t <= 0.2 || t >= dur - 0.2) return;
+  if (state.tracks.some((x) => Math.abs(x.start - t) < 0.2)) return;
+  state.tracks.push({ start: t, title: '', artist: '' });
+  state.tracks.sort((a, b) => a.start - b.start);
+  afterCutsChanged();
+}
+
+function afterCutsChanged() {
+  stopPlayback();
+  invalidate();
+  renderTracks();
+  drawWave();
+}
+
+function trackEnd(i) {
+  return i + 1 < state.tracks.length ? state.tracks[i + 1].start : state.mp3.duration;
+}
+
+// ---------- Stückliste ----------
+
+function renderTracks() {
+  const ol = $('tracks');
+  ol.textContent = '';
+  const tpl = $('track-tpl');
+  state.tracks.forEach((t, i) => {
+    const li = tpl.content.firstElementChild.cloneNode(true);
+    li.dataset.i = i;
+    li.querySelector('.tno').textContent = String(i + 1).padStart(2, '0');
+    const start = li.querySelector('.t-start');
+    start.value = formatTime(t.start, i > 0);
+    start.disabled = i === 0;
+    li.querySelector('.t-len').textContent = formatTime(trackEnd(i) - t.start);
+    li.querySelector('.t-title').value = t.title;
+    li.querySelector('.t-artist').value = t.artist;
+    li.querySelector('.del').hidden = i === 0;
+    if (i === state.playing) li.classList.add('playing');
+    ol.append(li);
+  });
+  $('track-count').textContent = `${state.tracks.length} ${state.tracks.length === 1 ? 'Stück' : 'Stücke'}`;
+}
+
+$('tracks').addEventListener('input', (e) => {
+  const li = e.target.closest('.track');
+  if (!li) return;
+  const t = state.tracks[li.dataset.i];
+  if (e.target.classList.contains('t-title')) t.title = e.target.value;
+  if (e.target.classList.contains('t-artist')) t.artist = e.target.value;
+  invalidate();
+});
+
+$('tracks').addEventListener('change', (e) => {
+  if (!e.target.classList.contains('t-start')) return;
+  const i = Number(e.target.closest('.track').dataset.i);
+  const v = parseTime(e.target.value);
+  const prev = state.tracks[i - 1].start;
+  const next = trackEnd(i);
+  if (v == null || v <= prev + 0.2 || v >= next - 0.2) {
+    e.target.classList.add('bad');
+    showError(`Startzeit für Stück ${i + 1} muss zwischen ${formatTime(prev, true)} und ${formatTime(next, true)} liegen (Format m:ss oder h:mm:ss).`);
+    return;
+  }
+  e.target.classList.remove('bad');
+  showError('');
+  state.tracks[i].start = v;
+  afterCutsChanged();
+});
+
+$('tracks').addEventListener('click', (e) => {
+  const li = e.target.closest('.track');
+  if (!li) return;
+  const i = Number(li.dataset.i);
+  if (e.target.classList.contains('del')) {
+    // Schnitt entfernen = Stück mit dem vorherigen zusammenführen
+    const [removed] = state.tracks.splice(i, 1);
+    const prev = state.tracks[i - 1];
+    if (!prev.title && removed.title) prev.title = removed.title;
+    afterCutsChanged();
+  } else if (e.target.classList.contains('play')) {
+    togglePlay(i);
+  }
+});
+
+$('add-track').addEventListener('click', () => {
+  // Längstes Stück halbieren
+  let best = 0;
+  state.tracks.forEach((t, i) => {
+    if (trackEnd(i) - t.start > trackEnd(best) - state.tracks[best].start) best = i;
+  });
+  addCut((state.tracks[best].start + trackEnd(best)) / 2);
+});
+
+$('clear-tracks').addEventListener('click', () => {
+  state.tracks = [{ start: 0, title: state.tracks[0]?.title || '', artist: '' }];
+  afterCutsChanged();
+});
+
+// ---------- Vorhören ----------
+
+const player = $('player');
+
+function stopPlayback() {
+  player.pause();
+  if (state.playUrl) URL.revokeObjectURL(state.playUrl);
+  state.playUrl = null;
+  state.playing = -1;
+  document.querySelectorAll('.track.playing').forEach((li) => li.classList.remove('playing'));
+  drawWave();
+}
+
+function togglePlay(i) {
+  const was = state.playing;
+  stopPlayback();
+  if (was === i) return;
+  const mp3 = state.mp3;
+  const a = timeToFrame(mp3, state.tracks[i].start);
+  const b = timeToFrame(mp3, trackEnd(i));
+  state.playUrl = URL.createObjectURL(new Blob([frameBytes(mp3, a, b)], { type: 'audio/mpeg' }));
+  state.playing = i;
+  player.src = state.playUrl;
+  player.play().catch(() => stopPlayback());
+  document.querySelector(`.track[data-i="${i}"]`)?.classList.add('playing');
+}
+
+player.addEventListener('ended', stopPlayback);
+player.addEventListener('timeupdate', drawWave);
+
+// ---------- Wellenform ----------
+
+const canvas = $('wave');
+
+function drawWave() {
+  if (!state.mp3 || canvas.offsetParent === null) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  const dur = state.mp3.duration;
+  const x = (t) => (t / dur) * w;
+
+  if (state.levels) {
+    const L = state.levels;
+    const thr = Number($('thr').value);
+    g.fillStyle = css.getPropertyValue('--wave');
+    for (let px = 0; px < w; px++) {
+      const i0 = Math.floor((px / w) * L.length);
+      const i1 = Math.max(i0 + 1, Math.floor(((px + 1) / w) * L.length));
+      let m = -100;
+      for (let i = i0; i < i1 && i < L.length; i++) if (L[i] > m) m = L[i];
+      const v = Math.max(0, (m + 60) / 60);
+      const bh = v * (h - 8);
+      g.fillRect(px, (h - bh) / 2, 1, Math.max(1, bh));
+    }
+    // Schwellenlinie (oben/unten symmetrisch)
+    const tv = Math.max(0, (thr + 60) / 60) * (h - 8);
+    g.fillStyle = 'rgba(128,128,128,.25)';
+    g.fillRect(0, (h - tv) / 2, w, tv);
+    // Vorschlag aus Stille-Erkennung
+    g.strokeStyle = css.getPropertyValue('--muted');
+    g.setLineDash([3, 3]);
+    g.lineWidth = 1;
+    for (const c of silenceCuts()) {
+      g.beginPath();
+      g.moveTo(Math.round(x(c)) + 0.5, 0);
+      g.lineTo(Math.round(x(c)) + 0.5, h);
+      g.stroke();
+    }
+    g.setLineDash([]);
+  } else {
+    g.fillStyle = css.getPropertyValue('--muted');
+    g.font = '13px -apple-system, sans-serif';
+    g.fillText('Wellenform wird berechnet …', 10, h / 2 + 4);
+  }
+
+  // Gesetzte Schnitte
+  g.strokeStyle = css.getPropertyValue('--cut');
+  g.lineWidth = 2;
+  g.fillStyle = css.getPropertyValue('--cut');
+  g.font = '600 10px -apple-system, sans-serif';
+  state.tracks.forEach((t, i) => {
+    if (i === 0) return;
+    const px = Math.round(x(t.start));
+    g.beginPath();
+    g.moveTo(px, 0);
+    g.lineTo(px, h);
+    g.stroke();
+    g.fillText(String(i + 1), px + 3, 11);
+  });
+
+  // Abspielposition
+  if (state.playing >= 0) {
+    const t = state.tracks[state.playing].start + (player.currentTime || 0);
+    g.fillStyle = css.getPropertyValue('--text');
+    g.fillRect(Math.round(x(t)), 0, 2, h);
+  }
+}
+
+canvas.addEventListener('click', (e) => {
+  if (!state.mp3) return;
+  const r = canvas.getBoundingClientRect();
+  let t = ((e.clientX - r.left) / r.width) * state.mp3.duration;
+  // Auf die leiseste Stelle in der Nähe einrasten (Finger sind ungenau)
+  if (state.levels) {
+    const radius = Math.max(1, (3 / r.width) * state.mp3.duration);
+    const L = state.levels;
+    const i0 = Math.max(0, Math.floor((t - radius) / WINDOW));
+    const i1 = Math.min(L.length - 1, Math.ceil((t + radius) / WINDOW));
+    let best = Math.round(t / WINDOW);
+    for (let i = i0; i <= i1; i++) if (L[i] < (L[best] ?? 0) - 3) best = i;
+    t = (best + 0.5) * WINDOW;
+  }
+  addCut(t);
+});
+
+window.addEventListener('resize', drawWave);
+
+// ---------- Export ----------
+
+function buildFiles() {
+  const mp3 = state.mp3;
+  const alb = albumFields();
+  const total = state.tracks.length;
+  const digits = Math.max(2, String(total).length);
+  const files = [];
+  const usedNames = new Set();
+  state.tracks.forEach((t, i) => {
+    const a = timeToFrame(mp3, t.start);
+    const b = timeToFrame(mp3, trackEnd(i));
+    if (b <= a) return;
+    const audio = frameBytes(mp3, a, b);
+    const title = t.title.trim() || `Track ${i + 1}`;
+    const id3 = buildId3({
+      title,
+      artist: t.artist.trim() || alb.albumArtist,
+      albumArtist: alb.albumArtist,
+      album: alb.album,
+      genre: alb.genre,
+      year: alb.year,
+      comment: alb.comment,
+      track: i + 1,
+      trackTotal: total,
+      cover: state.cover,
+    });
+    const info = makeInfoFrame(mp3, b - a, audio.length);
+    const parts = info ? [id3, info, audio] : [id3, audio];
+    let name = `${String(i + 1).padStart(digits, '0')} - ${sanitize(title)}`;
+    while (usedNames.has(name.toLowerCase())) name += '_';
+    usedNames.add(name.toLowerCase());
+    files.push({ name: name + '.mp3', parts });
+  });
+  return files;
+}
+
+$('build').addEventListener('click', () => {
+  showError('');
+  stopPlayback();
+  try {
+    const alb = albumFields();
+    const folder = sanitize([alb.albumArtist, alb.album].filter(Boolean).join(' - ') || state.file.name.replace(/\.mp3$/i, ''));
+    const entries = buildFiles();
+    const files = entries.map((e) => new File(e.parts, e.name, { type: 'audio/mpeg' }));
+    const zip = makeZip(entries.map((e) => ({ name: `${folder}/${e.name}`, parts: e.parts })));
+    state.built = { folder, entries, files, zip };
+
+    const link = $('zip-link');
+    link.href = URL.createObjectURL(zip);
+    link.download = `${folder}.zip`;
+    const canShare = !!(navigator.canShare && navigator.canShare({ files }));
+    $('share').hidden = !canShare;
+    $('save-dir').hidden = !window.showDirectoryPicker;
+    $('export-info').textContent = `${files.length} Stücke bereit · ${mb(zip.size)} · Ordner «${folder}»`;
+    $('export-hint').textContent = canShare
+      ? 'Tipp: «Teilen» → «In Dateien sichern» → Ordner wählen (oder neuen Ordner anlegen). Die ZIP-Datei landet in «Downloads» und wird in der Dateien-App per Tippen entpackt.'
+      : 'Die ZIP-Datei enthält den Ordner mit allen Stücken.';
+    $('build').hidden = true;
+    $('export-actions').hidden = false;
+  } catch (e) {
+    showError('Erstellen fehlgeschlagen: ' + e.message);
+  }
+});
+
+$('share').addEventListener('click', async () => {
+  const b = state.built;
+  if (!b) return;
+  try {
+    await navigator.share({ files: b.files, title: b.folder });
+  } catch (e) {
+    if (e.name !== 'AbortError') showError('Teilen fehlgeschlagen: ' + e.message + ' – nimm stattdessen die ZIP-Datei.');
+  }
+});
+
+$('save-dir').addEventListener('click', async () => {
+  const b = state.built;
+  if (!b) return;
+  try {
+    const root = await window.showDirectoryPicker({ mode: 'readwrite' });
+    const dir = await root.getDirectoryHandle(b.folder, { create: true });
+    for (const e of b.entries) {
+      const fh = await dir.getFileHandle(e.name, { create: true });
+      const w = await fh.createWritable();
+      for (const p of e.parts) await w.write(p);
+      await w.close();
+    }
+    $('export-info').textContent = `Gespeichert im Ordner «${b.folder}».`;
+  } catch (e) {
+    if (e.name !== 'AbortError') showError('Speichern fehlgeschlagen: ' + e.message);
+  }
+});
+
+// ---------- Ereignisse ----------
+
+$('file').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  if (f) loadFile(f);
+});
+
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  drop.classList.add('over');
+});
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  const f = e.dataTransfer.files[0];
+  if (f) loadFile(f);
+});
+
+document.querySelectorAll('.tab').forEach((tab) =>
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    document.querySelectorAll('.tabpanel').forEach((p) => (p.hidden = p.dataset.panel !== tab.dataset.tab));
+    if (tab.dataset.tab === 'text' && !$('tracklist').value.trim() && state.mp3) {
+      $('tracklist').value = state.tracks
+        .map((t) => `${formatTime(t.start, t.start % 1 > 0.05)} ${t.artist ? t.artist + ' - ' : ''}${t.title}`.trim())
+        .join('\n');
+      if (state.tracks.some((t) => t.artist)) $('split-artist').checked = true;
+    }
+  })
+);
+
+for (const id of ['thr', 'minsil', 'mintrack']) $(id).addEventListener('input', updateSilencePreview);
+$('apply-silence').addEventListener('click', applySilence);
+
+$('apply-text').addEventListener('click', () => {
+  setTracks(parseTracklist($('tracklist').value, $('split-artist').checked));
+});
+
+$('cue').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  e.target.value = '';
+  const cue = parseCue(await readTextFile(f));
+  if (!cue.tracks.length) {
+    showError('In der Cue-Datei wurden keine Tracks mit INDEX 01 gefunden.');
+    return;
+  }
+  const a = cue.album;
+  if (a.performer) $('f-albumartist').value = a.performer;
+  if (a.title) $('f-album').value = a.title;
+  if (a.genre) $('f-genre').value = a.genre;
+  if (a.year) $('f-year').value = a.year;
+  if (a.comment) $('f-comment').value = a.comment;
+  // Track-Künstler nur behalten, wenn er vom Albumkünstler abweicht
+  setTracks(cue.tracks.map((t) => ({ ...t, artist: t.artist === a.performer ? '' : t.artist })));
+});
+
+$('cover').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  e.target.value = '';
+  setCover(await prepareCover(f));
+});
+$('cover-remove').addEventListener('click', () => setCover(null));
+
+for (const id of ['f-albumartist', 'f-album', 'f-genre', 'f-year', 'f-comment']) $(id).addEventListener('input', invalidate);
+
+updateSilencePreview();
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

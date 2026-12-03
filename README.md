@@ -1,1 +1,59 @@
 # Songsplitter
+
+PWA, die eine lange MP3-Datei (Album, Mitschnitt, Plattenaufnahme) **verlustfrei** in Einzelstücke teilt
+und mit Tags versieht. Läuft komplett im Browser – auch in Safari auf dem iPhone, auch offline.
+Die Dateien verlassen das Gerät nicht.
+
+Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst gerippte CDs, eigene Aufnahmen).
+
+## Funktionen
+
+- **Verlustfreies Schneiden** an MP3-Frame-Grenzen, ohne Neukodierung (Genauigkeit ~26 ms).
+- **Schnittpunkte** wahlweise über
+  - automatische **Stille-Erkennung** (Schwelle, Mindestpause, Mindestlänge einstellbar),
+  - **Zeitmarken** als Text, z. B. eine kopierte Trackliste (`3:45 Titel`, `[1:02:03] Künstler - Titel`, `1. Titel (12:30)`),
+  - **Cue-Datei** (inkl. Album, Künstler, Genre, Jahr),
+  - Tippen in die **Wellenform** (rastet auf die leiseste Stelle in der Nähe ein).
+- **Vorhören** jedes Stücks genau so, wie es geschnitten wird.
+- **Tags (ID3v2.3)**: Titel, Künstler, Albumkünstler, Album, Genre, Jahr, Kommentar, Tracknummer (n/gesamt), Cover.
+  Vorhandene Tags und Cover der Quelldatei werden übernommen. Bei VBR-Dateien bekommt jedes Stück einen
+  eigenen Xing-Header, damit die Dauer korrekt angezeigt wird.
+- **Ausgabe als Ordner**:
+  - iPhone/iPad: «Teilen» → «In Dateien sichern» → Ordner wählen, oder
+  - ZIP mit Ordner `Albumkünstler - Album/01 - Titel.mp3 …` (in der Dateien-App per Tippen entpacken),
+  - Desktop-Chrome/Edge: direkt «In Ordner speichern».
+
+Keine externen Bibliotheken: MP3-Parser, ID3-Writer und ZIP-Writer sind in `js/` selbst implementiert.
+
+## Hosting (z. B. GitHub Pages)
+
+Es ist eine rein statische Seite ohne Build-Schritt. Bei GitHub Pages «Deploy from a branch» mit dem
+Repo-Wurzelverzeichnis wählen. Danach auf dem iPhone in Safari öffnen → Teilen → «Zum Home-Bildschirm».
+
+Lokal testen: `python3 -m http.server` im Repo und `http://localhost:8000` öffnen
+(Service Worker und Module brauchen http, nicht `file://`).
+
+Nach Änderungen `VERSION` in `sw.js` erhöhen, damit installierte Apps den neuen Stand laden.
+
+## Grenzen
+
+- Nur MP3 (MPEG-1/2/2.5, Layer I–III). Andere Formate vorher z. B. mit einem Konverter umwandeln.
+- Die ganze Datei wird in den Speicher geladen. Auf dem iPhone sind einige hundert MB in der Regel kein Problem;
+  bei sehr grossen Dateien kann Safari abbrechen.
+- Wegen des MP3-Bit-Reservoirs kann der allererste Frame eines Stücks (~26 ms) leicht unsauber dekodiert werden.
+  An Pausen geschnitten ist das unhörbar.
+- In die Apple-Musik-App gelangen MP3s auf dem iPhone nicht direkt aus der Dateien-App, sondern über die
+  Synchronisation mit Mac/PC (Finder bzw. Apple-Geräte-App) oder über einen anderen Player, der die Dateien-App liest.
+
+## Aufbau
+
+| Datei | Inhalt |
+|---|---|
+| `index.html`, `style.css` | Oberfläche |
+| `js/app.js` | App-Logik |
+| `js/mp3.js` | Frame-Analyse, Schneiden, Xing-Header |
+| `js/id3.js` | ID3v2 lesen/schreiben |
+| `js/levels.js` | Pegelverlauf (häppchenweise dekodiert) und Stille-Erkennung |
+| `js/tracklist.js` | Zeitmarken- und Cue-Parser |
+| `js/zip.js` | ZIP-Writer |
+| `sw.js`, `manifest.webmanifest` | PWA / Offline |
