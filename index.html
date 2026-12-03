@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Songsplitter</title>
+  <meta name="theme-color" content="#1c1b1a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Songsplitter">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Songsplitter</h1>
+    <p class="sub">MP3 verlustfrei in Einzelstücke teilen und taggen – alles lokal auf deinem Gerät.</p>
+  </header>
+
+  <main>
+    <!-- 1. Datei -->
+    <section class="card" id="step-file">
+      <h2><span class="num">1</span> MP3-Datei wählen</h2>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="audio/mpeg,.mp3">
+        <span id="drop-text">Tippen, um eine MP3 auszuwählen</span>
+      </label>
+      <p class="info" id="file-info" hidden></p>
+      <div class="progress" id="analyze-progress" hidden><div></div></div>
+    </section>
+
+    <!-- 2. Schnittpunkte -->
+    <section class="card" id="step-cuts" hidden>
+      <h2><span class="num">2</span> Schnittpunkte</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="silence">Stille erkennen</button>
+        <button class="tab" data-tab="text">Zeitmarken</button>
+        <button class="tab" data-tab="cue">Cue-Datei</button>
+      </div>
+
+      <div class="tabpanel" data-panel="silence">
+        <div class="progress" id="level-progress" hidden><div></div></div>
+        <div class="grid3">
+          <label>Schwelle <output id="thr-out"></output>
+            <input type="range" id="thr" min="-70" max="-20" step="1" value="-45"></label>
+          <label>Min. Pause <output id="minsil-out"></output>
+            <input type="range" id="minsil" min="0.3" max="6" step="0.1" value="1.5"></label>
+          <label>Min. Stücklänge <output id="mintrack-out"></output>
+            <input type="range" id="mintrack" min="5" max="300" step="5" value="15"></label>
+        </div>
+        <button id="apply-silence" class="secondary">Schnitte aus Stille übernehmen</button>
+        <p class="hint" id="silence-hint"></p>
+      </div>
+
+      <div class="tabpanel" data-panel="text" hidden>
+        <textarea id="tracklist" rows="8" placeholder="0:00 Intro&#10;3:45 Zweites Stück&#10;8:12 Künstler - Drittes Stück&#10;1:02:30 Finale"></textarea>
+        <label class="check"><input type="checkbox" id="split-artist"> «Künstler - Titel» auftrennen</label>
+        <button id="apply-text" class="secondary">Zeitmarken übernehmen</button>
+      </div>
+
+      <div class="tabpanel" data-panel="cue" hidden>
+        <label class="drop small">
+          <input type="file" id="cue" accept=".cue,text/plain,application/x-cue">
+          <span>Cue-Datei wählen</span>
+        </label>
+      </div>
+
+      <canvas id="wave" height="90"></canvas>
+      <p class="hint">Tippe in die Wellenform, um dort einen Schnitt zu setzen.</p>
+      <audio id="player" preload="none"></audio>
+    </section>
+
+    <!-- 3. Stücke & Tags -->
+    <section class="card" id="step-tracks" hidden>
+      <h2><span class="num">3</span> Stücke &amp; Tags</h2>
+      <div class="album">
+        <div class="cover-box">
+          <img id="cover-img" alt="" hidden>
+          <label class="cover-pick">
+            <input type="file" id="cover" accept="image/jpeg,image/png">
+            <span id="cover-text">Cover wählen</span>
+          </label>
+          <button id="cover-remove" class="link" hidden>Cover entfernen</button>
+        </div>
+        <div class="album-fields">
+          <label>Albumkünstler<input id="f-albumartist" autocomplete="off"></label>
+          <label>Album<input id="f-album" autocomplete="off"></label>
+          <div class="row2">
+            <label>Genre<input id="f-genre" list="genres" autocomplete="off"></label>
+            <label>Jahr<input id="f-year" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+          </div>
+          <label>Kommentar<input id="f-comment" autocomplete="off"></label>
+        </div>
+      </div>
+      <datalist id="genres">
+        <option>Electronic</option><option>Ambient</option><option>Berlin School</option><option>Krautrock</option>
+        <option>Synthpop</option><option>Rock</option><option>Pop</option><option>Jazz</option><option>Klassik</option>
+        <option>Soundtrack</option><option>Hörbuch</option><option>Podcast</option>
+      </datalist>
+
+      <div class="tracks-head">
+        <span id="track-count"></span>
+        <span class="actions">
+          <button id="add-track" class="link">+ Schnitt</button>
+          <button id="clear-tracks" class="link">Alle löschen</button>
+        </span>
+      </div>
+      <ol id="tracks"></ol>
+    </section>
+
+    <!-- 4. Export -->
+    <section class="card" id="step-export" hidden>
+      <h2><span class="num">4</span> Speichern</h2>
+      <button id="build" class="primary">Stücke erstellen</button>
+      <div id="export-actions" hidden>
+        <p class="info" id="export-info"></p>
+        <button id="share" class="primary" hidden>Teilen / In «Dateien» sichern</button>
+        <button id="save-dir" class="secondary" hidden>In Ordner speichern …</button>
+        <a id="zip-link" class="button secondary" download>ZIP herunterladen</a>
+        <p class="hint" id="export-hint"></p>
+      </div>
+    </section>
+
+    <p class="error" id="error" hidden></p>
+  </main>
+
+  <footer>
+    Nur für Aufnahmen, die du rechtmässig besitzt. Die Dateien verlassen dein Gerät nicht.
+  </footer>
+
+  <template id="track-tpl">
+    <li class="track">
+      <div class="track-top">
+        <span class="tno"></span>
+        <input class="t-start" inputmode="decimal" aria-label="Start">
+        <span class="t-len"></span>
+        <button class="play" aria-label="Anhören">▶</button>
+        <button class="del" aria-label="Schnitt entfernen">✕</button>
+      </div>
+      <input class="t-title" placeholder="Titel" aria-label="Titel">
+      <input class="t-artist" placeholder="Künstler (leer = Albumkünstler)" aria-label="Künstler">
+    </li>
+  </template>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
