@@ -144,3 +144,19 @@ canvas#wave {
 .play, .del { width: 40px; height: 40px; padding: 0; background: var(--bg); border: 1px solid var(--line); }
 .del { color: var(--muted); }
 .track input { padding: 7px 10px; }
+
+/* MusicBrainz-Suche */
+.mb { margin-bottom: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.mb summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.mb[open] summary { margin-bottom: 10px; }
+.mb-query { grid-template-columns: 1fr 1fr; }
+#mb-results { list-style: none; margin: 8px 0 0; padding: 0; }
+#mb-results li { border-top: 1px solid var(--line); }
+#mb-results button {
+  width: 100%; text-align: left; background: none; padding: 9px 2px; border-radius: 0;
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 10px;
+}
+#mb-results .r-title { font-weight: 600; }
+#mb-results .r-meta { color: var(--muted); font-size: 13px; grid-column: 1; }
+#mb-results .r-badge { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
+#mb-results .match .r-badge { color: var(--accent); font-weight: 600; }

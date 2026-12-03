@@ -3,6 +3,7 @@ import { readId3, buildId3 } from './id3.js';
 import { makeZip } from './zip.js';
 import { parseTime, formatTime, parseTracklist, parseCue, readTextFile } from './tracklist.js';
 import { computeLevels, findSilenceCuts, WINDOW } from './levels.js';
+import { searchReleases, loadRelease, loadCover } from './musicbrainz.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -104,6 +105,12 @@ async function loadFile(file) {
   $('f-year').value = tags.year || '';
   $('f-comment').value = tags.comment || '';
   setCover(tags.cover);
+  // Suchbegriffe vorbelegen: Tags, sonst Dateiname «Künstler - Album.mp3»
+  const base = file.name.replace(/\.mp3$/i, '').replace(/_/g, ' ');
+  const parts = base.split(/\s+[-–—]\s+/);
+  $('mb-artist').value = tags.albumArtist || tags.artist || (parts.length > 1 ? parts[0] : '');
+  $('mb-album').value = tags.album || (parts.length > 1 ? parts.slice(1).join(' - ') : base);
+  $('mb-results').textContent = '';
 
   const kbps = Math.round((frameBytes(mp3, 0, mp3.frameCount).length * 8) / mp3.duration / 1000);
   $('file-info').textContent =
@@ -425,21 +432,27 @@ function drawWave() {
   }
 }
 
+/** Sucht die leiseste Stelle im Umkreis von radius Sekunden. */
+function snapToQuiet(t, radius) {
+  const L = state.levels;
+  if (!L) return t;
+  const i0 = Math.max(0, Math.floor((t - radius) / WINDOW));
+  const i1 = Math.min(L.length - 1, Math.ceil((t + radius) / WINDOW));
+  let best = Math.min(L.length - 1, Math.max(0, Math.round(t / WINDOW)));
+  for (let i = i0; i <= i1; i++) if (L[i] < L[best] - 3) best = i;
+  // Mitte einer längeren Pause statt deren Rand
+  let a = best, b = best;
+  while (a > i0 && L[a - 1] <= L[best] + 3) a--;
+  while (b < i1 && L[b + 1] <= L[best] + 3) b++;
+  return ((a + b) / 2 + 0.5) * WINDOW;
+}
+
 canvas.addEventListener('click', (e) => {
   if (!state.mp3) return;
   const r = canvas.getBoundingClientRect();
   let t = ((e.clientX - r.left) / r.width) * state.mp3.duration;
   // Auf die leiseste Stelle in der Nähe einrasten (Finger sind ungenau)
-  if (state.levels) {
-    const radius = Math.max(1, (3 / r.width) * state.mp3.duration);
-    const L = state.levels;
-    const i0 = Math.max(0, Math.floor((t - radius) / WINDOW));
-    const i1 = Math.min(L.length - 1, Math.ceil((t + radius) / WINDOW));
-    let best = Math.round(t / WINDOW);
-    for (let i = i0; i <= i1; i++) if (L[i] < (L[best] ?? 0) - 3) best = i;
-    t = (best + 0.5) * WINDOW;
-  }
-  addCut(t);
+  addCut(snapToQuiet(t, Math.max(1, (3 / r.width) * state.mp3.duration)));
 });
 
 window.addEventListener('resize', drawWave);
@@ -603,6 +616,114 @@ $('cover').addEventListener('change', async (e) => {
   setCover(await prepareCover(f));
 });
 $('cover-remove').addEventListener('click', () => setCover(null));
+
+// ---------- MusicBrainz ----------
+
+let mbResults = [];
+
+function mbStatus(msg) {
+  $('mb-status').textContent = msg;
+}
+
+async function mbSearch() {
+  const artist = $('mb-artist').value.trim();
+  const album = $('mb-album').value.trim();
+  if (!artist && !album) return mbStatus('Bitte Künstler und/oder Album eingeben.');
+  $('mb-search').disabled = true;
+  mbStatus('Suche …');
+  $('mb-results').textContent = '';
+  try {
+    mbResults = await searchReleases({ artist, album });
+    // Wenn nichts gefunden: freie Suche über beide Begriffe
+    if (!mbResults.length && artist && album) mbResults = await searchReleases({ free: `${artist} ${album}` });
+    renderMbResults();
+  } catch (e) {
+    mbStatus(e.message.startsWith('MusicBrainz') ? e.message : 'Keine Verbindung zu MusicBrainz (offline?).');
+  } finally {
+    $('mb-search').disabled = false;
+  }
+}
+
+function renderMbResults() {
+  const ul = $('mb-results');
+  ul.textContent = '';
+  const n = state.tracks.length;
+  if (!mbResults.length) return mbStatus('Nichts gefunden. Schreibweise prüfen oder nur das Album suchen.');
+  mbStatus(`${mbResults.length} Treffer – tippe auf die passende Ausgabe. ✓ = gleiche Anzahl Stücke wie jetzt.`);
+  for (const [i, r] of mbResults.entries()) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.dataset.i = i;
+    if (r.trackCount === n) li.className = 'match';
+    const t = document.createElement('span');
+    t.className = 'r-title';
+    t.textContent = `${r.title} – ${r.artist}`;
+    const m = document.createElement('span');
+    m.className = 'r-meta';
+    m.textContent = [r.year, r.country, r.format].filter(Boolean).join(' · ');
+    const badge = document.createElement('span');
+    badge.className = 'r-badge';
+    badge.textContent = `${r.trackCount} Tracks${r.trackCount === n ? ' ✓' : ''}`;
+    btn.append(t, badge, m);
+    li.append(btn);
+    ul.append(li);
+  }
+}
+
+async function mbApply(r) {
+  mbStatus(`Lade «${r.title}» …`);
+  document.querySelectorAll('#mb-results button').forEach((b) => (b.disabled = true));
+  try {
+    const rel = await loadRelease(r.id);
+    $('f-albumartist').value = rel.albumArtist;
+    $('f-album').value = rel.album;
+    if (rel.year) $('f-year').value = rel.year;
+    if (rel.genre) $('f-genre').value = rel.genre;
+
+    const notes = [];
+    const dur = state.mp3.duration;
+    const total = rel.tracks.reduce((s, t) => s + t.length, 0);
+    const lengthsKnown = rel.tracks.length > 1 && rel.tracks.every((t) => t.length > 0);
+    if (rel.tracks.length === state.tracks.length) {
+      rel.tracks.forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist }));
+      notes.push(`Titel für alle ${rel.tracks.length} Stücke übernommen, Schnitte unverändert.`);
+    } else if (lengthsKnown) {
+      // Schnitte aus den Tracklängen berechnen, auf die Dateilänge skalieren und auf Pausen einrasten
+      const scale = Math.abs(total - dur) / dur < 0.1 ? dur / total : 1;
+      let acc = 0;
+      const list = rel.tracks.map((t) => {
+        const start = acc * scale;
+        acc += t.length;
+        return { start, title: t.title, artist: t.artist };
+      });
+      list.forEach((t, i) => { if (i > 0) t.start = snapToQuiet(t.start, 4); });
+      setTracks(list);
+      notes.push(`${rel.tracks.length} Stücke anhand der Tracklängen geschnitten (auf Pausen eingerastet) – bitte kurz prüfen.`);
+    } else {
+      rel.tracks.slice(0, state.tracks.length).forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist }));
+      notes.push(`Achtung: Die Ausgabe hat ${rel.tracks.length} Tracks, du hast ${state.tracks.length} Stücke. Titel der Reihe nach übernommen.`);
+    }
+    if (total > 0 && Math.abs(total - dur) / dur > 0.05) notes.push(`Gesamtlänge laut MusicBrainz ${formatTime(total)}, Datei ${formatTime(dur)} – evtl. andere Ausgabe.`);
+    renderTracks();
+    invalidate();
+
+    mbStatus(notes.join(' ') + ' Lade Cover …');
+    const cover = await loadCover(rel.id, rel.releaseGroup);
+    if (cover) setCover(cover);
+    mbStatus(notes.join(' ') + (cover ? ' Cover übernommen.' : ' Kein Cover gefunden.'));
+  } catch (e) {
+    mbStatus(e.message.startsWith('MusicBrainz') ? e.message : 'Laden fehlgeschlagen (offline?).');
+  } finally {
+    document.querySelectorAll('#mb-results button').forEach((b) => (b.disabled = false));
+  }
+}
+
+$('mb-search').addEventListener('click', mbSearch);
+for (const id of ['mb-artist', 'mb-album']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') mbSearch(); });
+$('mb-results').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) mbApply(mbResults[b.dataset.i]);
+});
 
 for (const id of ['f-albumartist', 'f-album', 'f-genre', 'f-year', 'f-comment']) $(id).addEventListener('input', invalidate);
 

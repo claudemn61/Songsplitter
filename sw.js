@@ -1,5 +1,5 @@
 // Offline-Cache. Bei Änderungen an der App VERSION erhöhen.
-const VERSION = 'songsplitter-v1';
+const VERSION = 'songsplitter-v2';
 const FILES = [
   './',
   'index.html',
@@ -11,6 +11,7 @@ const FILES = [
   'js/zip.js',
   'js/levels.js',
   'js/tracklist.js',
+  'js/musicbrainz.js',
   'icons/icon.svg',
   'icons/icon-180.png',
   'icons/icon-192.png',

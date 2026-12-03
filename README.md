@@ -14,6 +14,10 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
   - **Zeitmarken** als Text, z. B. eine kopierte Trackliste (`3:45 Titel`, `[1:02:03] Künstler - Titel`, `1. Titel (12:30)`),
   - **Cue-Datei** (inkl. Album, Künstler, Genre, Jahr),
   - Tippen in die **Wellenform** (rastet auf die leiseste Stelle in der Nähe ein).
+- **Metadaten & Cover automatisch** aus [MusicBrainz](https://musicbrainz.org) und dem Cover Art Archive:
+  Album suchen, passende Ausgabe antippen → Albumkünstler, Album, Jahr, Genre, alle Titel (inkl. Gastkünstler)
+  und Cover werden eingesetzt. Stimmt die Anzahl der Stücke nicht, werden die Schnitte aus den Tracklängen
+  berechnet und auf die nächste Pause eingerastet. Übertragen werden nur die Suchbegriffe, nie die Audiodatei.
 - **Vorhören** jedes Stücks genau so, wie es geschnitten wird.
 - **Tags (ID3v2.3)**: Titel, Künstler, Albumkünstler, Album, Genre, Jahr, Kommentar, Tracknummer (n/gesamt), Cover.
   Vorhandene Tags und Cover der Quelldatei werden übernommen. Bei VBR-Dateien bekommt jedes Stück einen
@@ -56,4 +60,5 @@ Nach Änderungen `VERSION` in `sw.js` erhöhen, damit installierte Apps den neue
 | `js/levels.js` | Pegelverlauf (häppchenweise dekodiert) und Stille-Erkennung |
 | `js/tracklist.js` | Zeitmarken- und Cue-Parser |
 | `js/zip.js` | ZIP-Writer |
+| `js/musicbrainz.js` | Suche in MusicBrainz, Cover aus dem Cover Art Archive |
 | `sw.js`, `manifest.webmanifest` | PWA / Offline |
