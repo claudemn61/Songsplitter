@@ -3,7 +3,7 @@ import { readId3, buildId3 } from './id3.js';
 import { makeZip } from './zip.js';
 import { parseTime, formatTime, parseTracklist, parseCue, readTextFile } from './tracklist.js';
 import { computeLevels, findSilenceCuts, WINDOW } from './levels.js';
-import { searchReleases, loadRelease, loadCover } from './musicbrainz.js';
+import { searchReleases, searchReleasesByTracks, loadRelease, loadCover } from './musicbrainz.js';
 import { findWikipediaTracks } from './wikipedia.js';
 
 const $ = (id) => document.getElementById(id);
@@ -231,7 +231,14 @@ async function loadSingles(files) {
   }
 
   // Album-Angaben: häufigster Wert über alle Dateien
-  const albumArtist = mostCommon(items.map((it) => it.tags.albumArtist || it.tags.artist));
+  // Künstler aus Tags, sonst aus Dateinamen «Künstler - Titel.mp3», wenn er bei den meisten gleich ist
+  const prefixes = items
+    .map((it) => it.file.name.replace(/\.mp3$/i, '').replace(/_/g, ' ').replace(/^\d{1,3}(?:[-.]\d{1,3})?[\s.)\-–]+/, '').split(/\s+[-–—]\s+/))
+    .filter((p) => p.length > 1)
+    .map((p) => p[0].trim());
+  const commonPrefix = mostCommon(prefixes);
+  const nameArtist = commonPrefix && prefixes.filter((p) => p === commonPrefix).length >= Math.max(2, Math.ceil(items.length / 2)) ? commonPrefix : '';
+  const albumArtist = mostCommon(items.map((it) => it.tags.albumArtist || it.tags.artist)) || nameArtist;
   $('f-albumartist').value = albumArtist;
   $('f-album').value = mostCommon(items.map((it) => it.tags.album));
   $('f-genre').value = mostCommon(items.map((it) => it.tags.genre));
@@ -269,12 +276,8 @@ async function loadSingles(files) {
   $('mb-results').textContent = '';
   mbResults = [];
   $('mb-box').open = true;
-  if ($('mb-artist').value || $('mb-album').value) {
-    await mbSearch();
-    autoApply(session);
-  } else {
-    mbStatus('Künstler und Album eingeben und suchen – dann werden Titel, Genre, Jahr und Cover ergänzt.');
-  }
+  await mbSearch(); // füllt leere Suchfelder selbst und sucht notfalls über die Titel
+  autoApply(session);
 }
 
 /** Titel vergleichbar machen: «Rock’n’Roll» = «Rock 'n' Roll», «—» = «-», Akzente egal. */
@@ -876,17 +879,54 @@ function mbStatus(msg) {
   $('mb-status').textContent = msg;
 }
 
+/** Brauchbare Titel der geladenen Stücke (keine «Track 3» o. ä.). */
+function knownTitles() {
+  return [...new Set(state.tracks
+    .map((t) => (t.origTitle || t.title || '').trim())
+    .filter((t) => t.length >= 2 && !/^(track|titel|stück|audio)\s*\d*$/i.test(t) && !/^\d+$/.test(t)))];
+}
+
+/** Künstler aus den Stücken ableiten: Albumkünstler, häufigster Track-Künstler oder gemeinsamer Dateinamen-Anfang. */
+function guessArtist() {
+  const f = $('f-albumartist').value.trim();
+  if (f) return f;
+  const fromTracks = mostCommon(state.tracks.map((t) => t.artist.trim() || t.item?.tags?.artist || ''));
+  if (fromTracks) return fromTracks;
+  const prefixes = state.tracks
+    .map((t) => t.item?.file.name.replace(/\.mp3$/i, '').replace(/^\d{1,3}[\s.)\-–]+/, '').split(/\s+[-–—]\s+/))
+    .filter((p) => p && p.length > 1)
+    .map((p) => p[0].trim());
+  const common = mostCommon(prefixes);
+  return common && prefixes.filter((p) => p === common).length >= Math.max(2, Math.ceil(state.tracks.length / 2)) ? common : '';
+}
+
+/** Leere Suchfelder aus den Feldern und Stücken unten füllen. */
+function fillSearchFields() {
+  if (!$('mb-artist').value.trim()) $('mb-artist').value = guessArtist();
+  if (!$('mb-album').value.trim()) $('mb-album').value = $('f-album').value.trim();
+}
+
 async function mbSearch() {
+  fillSearchFields();
   const artist = $('mb-artist').value.trim();
   const album = $('mb-album').value.trim();
-  if (!artist && !album) return mbStatus('Bitte Künstler und/oder Album eingeben.');
+  const titles = knownTitles();
+  if (!album && !titles.length) {
+    return mbStatus(artist ? 'Bitte noch das Album eingeben (oder Titel in die Stücke eintragen).' : 'Bitte Künstler und/oder Album eingeben.');
+  }
   $('mb-search').disabled = true;
   mbStatus('Suche …');
   $('mb-results').textContent = '';
   try {
-    mbResults = await searchReleases({ artist, album });
+    mbResults = album ? await searchReleases({ artist, album }) : [];
     // Wenn nichts gefunden: freie Suche über beide Begriffe
     if (!mbResults.length && artist && album) mbResults = await searchReleases({ free: `${artist} ${album}` });
+    // Album unbekannt oder nicht gefunden: über die Titel der Stücke suchen
+    if (!mbResults.length && titles.length) {
+      const r = await searchReleasesByTracks(artist, titles, (k, n) => mbStatus(`Suche Album über die Titel … (${k}/${n})`));
+      mbResults = r.releases;
+      mbResults.searchedTitles = r.searched;
+    }
     renderMbResults();
   } catch (e) {
     mbStatus(e.message.startsWith('MusicBrainz') ? e.message : 'Keine Verbindung zu MusicBrainz (offline?).');
@@ -914,7 +954,7 @@ function renderMbResults() {
     m.textContent = [r.year, r.country, r.format].filter(Boolean).join(' · ');
     const badge = document.createElement('span');
     badge.className = 'r-badge';
-    badge.textContent = `${r.trackCount} Tracks${r.trackCount === n ? ' ✓' : ''}`;
+    badge.textContent = `${r.trackCount} Tracks${r.trackCount === n ? ' ✓' : ''}` + (r.matches ? ` · ${r.matches}/${mbResults.searchedTitles} Titel` : '');
     btn.append(t, badge, m);
     li.append(btn);
     ul.append(li);
@@ -925,7 +965,7 @@ function renderMbResults() {
 function autoApply(mp3) {
   if (state.mp3 !== mp3) return;
   if (mbResults.length) renderMbResults(); // ✓-Markierungen zur aktuellen Stückzahl
-  const good = mbResults.filter((r) => r.score >= 90);
+  const good = mbResults.filter((r) => r.score >= 90 && (!r.matches || r.matches === mbResults.searchedTitles));
   const best = good.find((r) => r.trackCount === state.tracks.length) ||
     (state.mode === 'tag' ? good.find((r) => r.trackCount >= state.tracks.length) : null) ||
     (good[0]?.score === 100 ? good[0] : null);
@@ -1044,6 +1084,8 @@ async function mbApply(r, auto = false) {
     }
     $('f-albumartist').value = rel.albumArtist;
     $('f-album').value = rel.album;
+    $('mb-artist').value = rel.albumArtist;
+    $('mb-album').value = rel.album;
     if (rel.year) $('f-year').value = rel.year;
     if (rel.genre) $('f-genre').value = rel.genre;
     const notes = applyReference(ref, label);
@@ -1075,3 +1117,7 @@ updateSilencePreview();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+
+// Albumkünstler/Album oben in die Suchfelder spiegeln
+$('f-albumartist').addEventListener('input', () => ($('mb-artist').value = $('f-albumartist').value));
+$('f-album').addEventListener('input', () => ($('mb-album').value = $('f-album').value));
