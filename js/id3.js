@@ -73,6 +73,8 @@ export function readId3(b) {
     album: out.TALB || '',
     genre,
     year: (out.TYER || out.TDRC || '').slice(0, 4),
+    track: parseInt(out.TRCK, 10) || 0,
+    disc: parseInt(out.TPOS, 10) || 0,
     comment: out.COMM || '',
     cover: out.APIC || null,
   };

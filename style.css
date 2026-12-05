@@ -141,7 +141,7 @@ canvas#wave {
 .t-start { width: 100px !important; flex: none; font-variant-numeric: tabular-nums; }
 .t-start.bad { border-color: var(--accent); }
 .t-len { flex: 1; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
-.play, .del { width: 40px; height: 40px; padding: 0; background: var(--bg); border: 1px solid var(--line); }
+.play, .del, .up { width: 40px; height: 40px; padding: 0; background: var(--bg); border: 1px solid var(--line); }
 .del { color: var(--muted); }
 .track input { padding: 7px 10px; }
 
@@ -160,3 +160,12 @@ canvas#wave {
 #mb-results .r-meta { color: var(--muted); font-size: 13px; grid-column: 1; }
 #mb-results .r-badge { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #mb-results .match .r-badge { color: var(--accent); font-weight: 600; }
+
+/* Einzeltitel-Modus */
+.mode { flex: 1; padding: 8px 4px; background: none; font-size: 14px; }
+.mode.active { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.12); font-weight: 600; }
+.t-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
+body.tagmode .t-len { flex: none; }
+.track { grid-template-columns: minmax(0, 1fr); }
+.track-top { min-width: 0; }
+.track-top button { flex: none; }

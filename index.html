@@ -23,7 +23,11 @@
   <main>
     <!-- 1. Datei -->
     <section class="card" id="step-file">
-      <h2><span class="num">1</span> MP3-Datei wählen</h2>
+      <h2><span class="num">1</span> MP3 wählen</h2>
+      <div class="tabs" role="tablist">
+        <button class="mode active" data-mode="split">Lange Datei aufteilen</button>
+        <button class="mode" data-mode="tag">Einzeltitel taggen</button>
+      </div>
       <label class="drop" id="drop">
         <input type="file" id="file" accept="audio/mpeg,.mp3">
         <span id="drop-text">Tippen, um eine MP3 auszuwählen</span>
@@ -147,7 +151,9 @@
       <div class="track-top">
         <span class="tno"></span>
         <input class="t-start" inputmode="decimal" aria-label="Start">
+        <span class="t-file" hidden></span>
         <span class="t-len"></span>
+        <button class="up" aria-label="Nach oben" hidden>↑</button>
         <button class="play" aria-label="Anhören">▶</button>
         <button class="del" aria-label="Schnitt entfernen">✕</button>
       </div>
