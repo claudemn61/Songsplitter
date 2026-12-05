@@ -26,7 +26,9 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
 - **Einzeltitel taggen** (zweiter Modus): mehrere fertige MP3s auswählen; Album-Angaben werden aus den
   vorhandenen Tags übernommen, dann automatisch in MusicBrainz/Wikipedia gesucht. Die Titel werden den Dateien
   **zuerst über den Titel** (Dateiname/Tag, tolerant bei Schreibweisen) und **dann über die Länge** (±3 s) zugeordnet;
-  Dateien ohne Treffer behalten ihren Titel – das klappt auch bei falscher Reihenfolge oder wenn nur ein Teil
+  Dateien ohne Treffer behalten ihren Titel. Die Suchfelder füllen sich selbst aus den Stücken (Albumkünstler, häufigster
+  Künstler, gemeinsamer Dateinamen-Anfang «Künstler - …»); fehlt der Albumname, wird das Album **über die Titel**
+  gesucht (Veröffentlichung mit den meisten gefundenen Titeln zuerst) – das klappt auch bei falscher Reihenfolge oder wenn nur ein Teil
   des Albums vorliegt (Tracknummern dann wie auf dem Album, z. B. 7/12). Der Ton bleibt unverändert, nur die
   Tags werden ersetzt. Reihenfolge lässt sich mit ↑/↓ anpassen.
 - **Vorhören** jedes Stücks genau so, wie es geschnitten wird.

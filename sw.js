@@ -1,5 +1,5 @@
 // Offline-Cache. Bei Änderungen an der App VERSION erhöhen.
-const VERSION = 'songsplitter-v6';
+const VERSION = 'songsplitter-v7';
 const FILES = [
   './',
   'index.html',

@@ -107,3 +107,50 @@ export async function loadCover(releaseId, releaseGroupId) {
   }
   return null;
 }
+
+/**
+ * Album über bekannte Titel finden (wenn der Albumname fehlt):
+ * sucht jede Aufnahme und zählt, in welchen Veröffentlichungen möglichst viele davon vorkommen.
+ * @param {string} artist
+ * @param {string[]} titles
+ * @param {(done:number, total:number) => void} [onProgress]
+ */
+export async function searchReleasesByTracks(artist, titles, onProgress) {
+  const list = titles.slice(0, 6); // MusicBrainz erlaubt ~1 Anfrage/s
+  const found = new Map();
+  for (const [k, title] of list.entries()) {
+    onProgress && onProgress(k, list.length);
+    const q = `recording:(${esc(title)})` + (artist ? ` AND artist:(${esc(artist)})` : '');
+    const data = await mbFetch(`/recording/?query=${encodeURIComponent(q)}&limit=25`);
+    const seen = new Set();
+    for (const rec of data.recordings || []) {
+      if ((rec.score ?? 0) < 70) continue;
+      for (const r of rec.releases || []) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        let e = found.get(r.id);
+        if (!e) {
+          e = {
+            id: r.id,
+            title: r.title,
+            artist: creditName(r['artist-credit']) || creditName(rec['artist-credit']),
+            year: (r.date || '').slice(0, 4),
+            country: r.country || '',
+            format: [...new Set((r.media || []).map((m) => m.format).filter(Boolean))].join(' + '),
+            trackCount: r['track-count'] ?? (r.media || []).reduce((n, m) => n + (m['track-count'] || 0), 0),
+            score: 0,
+            matches: 0,
+            releaseGroup: r['release-group']?.id || '',
+          };
+          found.set(r.id, e);
+        }
+        e.matches++;
+      }
+    }
+  }
+  onProgress && onProgress(list.length, list.length);
+  const out = [...found.values()];
+  for (const e of out) e.score = Math.round((100 * e.matches) / list.length);
+  out.sort((a, b) => b.matches - a.matches || (a.year || '9999').localeCompare(b.year || '9999'));
+  return { releases: out.slice(0, 25), searched: list.length };
+}
