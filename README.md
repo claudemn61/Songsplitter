@@ -19,6 +19,10 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
   eine eindeutig passende Ausgabe wird direkt übernommen, sonst passende Ausgabe antippen → Albumkünstler, Album, Jahr, Genre, alle Titel (inkl. Gastkünstler)
   und Cover werden eingesetzt. Stimmt die Anzahl der Stücke nicht, werden die Schnitte aus den Tracklängen
   berechnet und auf die nächste Pause eingerastet. Übertragen werden nur die Suchbegriffe, nie die Audiodatei.
+- **Offizielle Tracklängen** aus MusicBrainz, ersatzweise aus Wikipedia (englisch, dann deutsch; Vorlage
+  «Track listing» oder nummerierte Titelliste). Sie haben Vorrang vor erkannten Pausen: Stimmen die Pausen mit
+  den Längen überein, bleiben sie; sonst wird nach den Längen geschnitten und auf die nächste Pause eingerastet.
+  Von Hand gesetzte Schnitte werden nicht überschrieben.
 - **Vorhören** jedes Stücks genau so, wie es geschnitten wird.
 - **Tags (ID3v2.3)**: Titel, Künstler, Albumkünstler, Album, Genre, Jahr, Kommentar, Tracknummer (n/gesamt), Cover.
   Vorhandene Tags und Cover der Quelldatei werden übernommen. Bei VBR-Dateien bekommt jedes Stück einen
@@ -62,4 +66,5 @@ Nach Änderungen `VERSION` in `sw.js` erhöhen, damit installierte Apps den neue
 | `js/tracklist.js` | Zeitmarken- und Cue-Parser |
 | `js/zip.js` | ZIP-Writer |
 | `js/musicbrainz.js` | Suche in MusicBrainz, Cover aus dem Cover Art Archive |
+| `js/wikipedia.js` | Tracklisten mit Längen aus Wikipedia |
 | `sw.js`, `manifest.webmanifest` | PWA / Offline |
