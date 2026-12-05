@@ -39,6 +39,8 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
   - iPhone/iPad: «Teilen» → «In Dateien sichern» → Ordner wählen, oder
   - ZIP mit Ordner `Albumkünstler - Album/01 - Titel.mp3 …` (in der Dateien-App per Tippen entpacken),
   - Desktop-Chrome/Edge: direkt «In Ordner speichern».
+  - Mac-Safari: ZIP laden – Safari entpackt sie automatisch in «Downloads». (Das Teilen-Menü wird auf dem
+    Desktop nicht angeboten: «Kopieren» verdoppelt dort bei mehreren Dateien die letzte.)
 
 Keine externen Bibliotheken: MP3-Parser, ID3-Writer und ZIP-Writer sind in `js/` selbst implementiert.
 
