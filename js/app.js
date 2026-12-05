@@ -757,13 +757,21 @@ $('build').addEventListener('click', () => {
     const link = $('zip-link');
     link.href = URL.createObjectURL(zip);
     link.download = `${folder}.zip`;
-    const canShare = !!(navigator.canShare && navigator.canShare({ files }));
+    // Mobilgeräte: Teilen-Menü («In Dateien sichern»). Desktop (Mac): «Kopieren» im Teilen-Menü
+    // verdoppelt bei mehreren Dateien die letzte – dort ist die ZIP-Datei der bessere Weg.
+    const mobile = navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    const canShare = mobile && !!(navigator.canShare && navigator.canShare({ files }));
+    const canDir = !!window.showDirectoryPicker;
     $('share').hidden = !canShare;
-    $('save-dir').hidden = !window.showDirectoryPicker;
+    $('save-dir').hidden = !canDir;
+    $('save-dir').className = canDir && !canShare ? 'primary' : 'secondary';
+    link.className = 'button ' + (canShare || canDir ? 'secondary' : 'primary');
     $('export-info').textContent = `${files.length} Stücke bereit · ${mb(zip.size)} · Ordner «${folder}»`;
     $('export-hint').textContent = canShare
       ? 'Tipp: «Teilen» → «In Dateien sichern» → Ordner wählen (oder neuen Ordner anlegen). Die ZIP-Datei landet in «Downloads» und wird in der Dateien-App per Tippen entpackt.'
-      : 'Die ZIP-Datei enthält den Ordner mit allen Stücken.';
+      : canDir
+        ? '«In Ordner speichern» legt den Ordner mit allen Stücken direkt an. Alternativ die ZIP-Datei laden und per Doppelklick entpacken.'
+        : 'Die ZIP-Datei enthält den Ordner mit allen Stücken. Safari entpackt sie nach dem Laden automatisch in «Downloads» (sonst im Finder doppelklicken).';
     $('build').hidden = true;
     $('export-actions').hidden = false;
   } catch (e) {
