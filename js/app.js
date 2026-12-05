@@ -4,6 +4,7 @@ import { makeZip } from './zip.js';
 import { parseTime, formatTime, parseTracklist, parseCue, readTextFile } from './tracklist.js';
 import { computeLevels, findSilenceCuts, WINDOW } from './levels.js';
 import { searchReleases, loadRelease, loadCover } from './musicbrainz.js';
+import { findWikipediaTracks } from './wikipedia.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -12,6 +13,7 @@ const state = {
   mp3: null,
   levels: null,
   tracks: [], // {start, title, artist}
+  cutSource: 'none', // none | silence | manual | reference
   cover: null, // {mime, data}
   built: null,
   playing: -1,
@@ -120,6 +122,7 @@ async function loadFile(file) {
     `${formatTime(mp3.duration)} · ${mb(file.size)} · ${mp3.sampleRate / 1000} kHz · ` +
     `${mp3.channels === 1 ? 'Mono' : 'Stereo'} · ~${kbps} kbit/s${mp3.infoFrame ? ' (VBR-Header)' : ''}`;
 
+  state.cutSource = 'none';
   state.tracks = [{ start: 0, title: '', artist: '' }]; // Titel der Gesamtdatei passt nicht zum ersten Stück
   $('tracklist').value = '';
   for (const id of ['step-cuts', 'step-tracks', 'step-export']) $(id).hidden = false;
@@ -215,6 +218,7 @@ function applySilence() {
   const cuts = silenceCuts();
   const old = state.tracks;
   state.tracks = [0, ...cuts].map((start, i) => ({ start, title: old[i]?.title || '', artist: old[i]?.artist || '' }));
+  state.cutSource = 'silence';
   afterCutsChanged();
 }
 
@@ -240,6 +244,7 @@ function addCut(t) {
   if (state.tracks.some((x) => Math.abs(x.start - t) < 0.2)) return;
   state.tracks.push({ start: t, title: '', artist: '' });
   state.tracks.sort((a, b) => a.start - b.start);
+  state.cutSource = 'manual';
   afterCutsChanged();
 }
 
@@ -300,6 +305,7 @@ $('tracks').addEventListener('change', (e) => {
   e.target.classList.remove('bad');
   showError('');
   state.tracks[i].start = v;
+  state.cutSource = 'manual';
   afterCutsChanged();
 });
 
@@ -312,6 +318,7 @@ $('tracks').addEventListener('click', (e) => {
     const [removed] = state.tracks.splice(i, 1);
     const prev = state.tracks[i - 1];
     if (!prev.title && removed.title) prev.title = removed.title;
+    state.cutSource = 'manual';
     afterCutsChanged();
   } else if (e.target.classList.contains('play')) {
     togglePlay(i);
@@ -329,6 +336,7 @@ $('add-track').addEventListener('click', () => {
 
 $('clear-tracks').addEventListener('click', () => {
   state.tracks = [{ start: 0, title: state.tracks[0]?.title || '', artist: '' }];
+  state.cutSource = 'none';
   afterCutsChanged();
 });
 
@@ -592,7 +600,7 @@ for (const id of ['thr', 'minsil', 'mintrack']) $(id).addEventListener('input', 
 $('apply-silence').addEventListener('click', applySilence);
 
 $('apply-text').addEventListener('click', () => {
-  setTracks(parseTracklist($('tracklist').value, $('split-artist').checked));
+  if (setTracks(parseTracklist($('tracklist').value, $('split-artist').checked))) state.cutSource = 'manual';
 });
 
 $('cue').addEventListener('change', async (e) => {
@@ -611,7 +619,7 @@ $('cue').addEventListener('change', async (e) => {
   if (a.year) $('f-year').value = a.year;
   if (a.comment) $('f-comment').value = a.comment;
   // Track-Künstler nur behalten, wenn er vom Albumkünstler abweicht
-  setTracks(cue.tracks.map((t) => ({ ...t, artist: t.artist === a.performer ? '' : t.artist })));
+  if (setTracks(cue.tracks.map((t) => ({ ...t, artist: t.artist === a.performer ? '' : t.artist })))) state.cutSource = 'manual';
 });
 
 $('cover').addEventListener('change', async (e) => {
@@ -677,11 +685,86 @@ function renderMbResults() {
 
 /** Nach dem Laden: eindeutig passende Ausgabe automatisch übernehmen. */
 function autoApply(mp3) {
-  if (state.mp3 !== mp3 || !mbResults.length) return;
-  renderMbResults(); // ✓-Markierungen zur aktuellen Stückzahl
+  if (state.mp3 !== mp3) return;
+  if (mbResults.length) renderMbResults(); // ✓-Markierungen zur aktuellen Stückzahl
   const good = mbResults.filter((r) => r.score >= 90);
   const best = good.find((r) => r.trackCount === state.tracks.length) || (good[0]?.score === 100 ? good[0] : null);
   if (best) mbApply(best, true);
+  else wikiApply(true); // nichts Eindeutiges in MusicBrainz → Wikipedia versuchen
+}
+
+/**
+ * Offizielle Trackliste (Titel + Längen) auf die Datei anwenden.
+ * Die Längen haben Vorrang vor erkannten Pausen, ausser die Pausen bestätigen sie
+ * oder die Schnitte wurden von Hand gesetzt.
+ */
+function applyReference(ref, label) {
+  const notes = [];
+  const dur = state.mp3.duration;
+  const total = ref.reduce((s, t) => s + t.length, 0);
+  const lengthsKnown = ref.length > 1 && ref.every((t) => t.length > 0);
+  const fits = lengthsKnown && Math.abs(total - dur) / dur < 0.1;
+  const sameCount = ref.length === state.tracks.length;
+
+  if (fits) {
+    const scale = dur / total;
+    let acc = 0;
+    const list = ref.map((t, i) => {
+      const start = i === 0 ? 0 : snapToQuiet(acc * scale, 4);
+      acc += t.length;
+      return { start, title: t.title, artist: t.artist || '' };
+    });
+    const agrees = sameCount && list.every((t, i) => Math.abs(t.start - state.tracks[i].start) < 5);
+    if (sameCount && (agrees || state.cutSource === 'manual')) {
+      ref.forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist || '' }));
+      notes.push(agrees && state.cutSource !== 'manual'
+        ? `Erkannte Pausen stimmen mit den offiziellen Tracklängen (${label}) überein. Titel übernommen.`
+        : `Titel übernommen, deine Schnitte bleiben unverändert.`);
+    } else {
+      const why = state.cutSource === 'silence' ? 'Die erkannten Pausen passten nicht zu den offiziellen Tracklängen. ' : '';
+      setTracks(list);
+      state.cutSource = 'reference';
+      notes.push(`${why}${ref.length} Stücke nach den Tracklängen aus ${label} geschnitten (auf die nächste Pause eingerastet) – kurz reinhören.`);
+    }
+  } else if (sameCount) {
+    ref.forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist || '' }));
+    notes.push(`Titel für alle ${ref.length} Stücke übernommen, Schnitte unverändert.`);
+  } else {
+    ref.slice(0, state.tracks.length).forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist || '' }));
+    notes.push(`Achtung: ${label} nennt ${ref.length} Tracks, du hast ${state.tracks.length} Stücke. Titel der Reihe nach übernommen.`);
+  }
+  if (total > 0 && !fits) notes.push(`Gesamtlänge laut ${label} ${formatTime(total)}, Datei ${formatTime(dur)} – evtl. andere Ausgabe.`);
+  renderTracks();
+  drawWave();
+  invalidate();
+  return notes;
+}
+
+const lengthsFit = (tracks) => {
+  const total = tracks.reduce((n, t) => n + t.length, 0);
+  return tracks.length > 1 && tracks.every((t) => t.length > 0) && Math.abs(total - state.mp3.duration) / state.mp3.duration < 0.1;
+};
+
+/** Trackliste mit Längen aus Wikipedia holen und anwenden. */
+async function wikiApply(auto = false) {
+  const artist = $('f-albumartist').value.trim() || $('mb-artist').value.trim();
+  const album = $('f-album').value.trim() || $('mb-album').value.trim();
+  if (!album && !artist) return mbStatus('Für Wikipedia bitte Künstler und Album eingeben.');
+  const mp3 = state.mp3;
+  $('wiki-search').disabled = true;
+  mbStatus((auto ? 'Nichts Eindeutiges in MusicBrainz – ' : '') + 'suche Tracklängen in Wikipedia …');
+  try {
+    const wiki = await findWikipediaTracks(artist, album);
+    if (state.mp3 !== mp3) return;
+    if (!wiki) return mbStatus('Keine Trackliste mit Längen in Wikipedia gefunden. Ausgabe oben auswählen oder Zeitmarken eingeben.');
+    if (auto && !lengthsFit(wiki.tracks)) return mbStatus(`Wikipedia-Artikel «${wiki.page}» passt nicht zur Dateilänge – bitte selbst wählen.`);
+    const notes = applyReference(wiki.tracks, `Wikipedia («${wiki.page}»)`);
+    mbStatus((auto ? 'Automatisch übernommen. ' : '') + notes.join(' '));
+  } catch {
+    mbStatus('Keine Verbindung zu Wikipedia (offline?).');
+  } finally {
+    $('wiki-search').disabled = false;
+  }
 }
 
 async function mbApply(r, auto = false) {
@@ -689,7 +772,27 @@ async function mbApply(r, auto = false) {
   document.querySelectorAll('#mb-results button').forEach((b) => (b.disabled = true));
   try {
     const rel = await loadRelease(r.id);
-    const relTotal = rel.tracks.reduce((n, t) => n + t.length, 0);
+    let ref = rel.tracks;
+    let label = 'MusicBrainz';
+    // Fehlen Längen in MusicBrainz oder passen sie nicht? Dann Wikipedia fragen.
+    if (!lengthsFit(ref)) {
+      mbStatus('MusicBrainz kennt keine passenden Tracklängen – frage Wikipedia …');
+      try {
+        const wiki = await findWikipediaTracks(rel.albumArtist, rel.album);
+        if (wiki && lengthsFit(wiki.tracks)) {
+          if (wiki.tracks.length === ref.length) {
+            ref = ref.map((t, i) => ({ ...t, length: wiki.tracks[i].length })); // Titel aus MusicBrainz, Längen aus Wikipedia
+            label = `MusicBrainz + Wikipedia («${wiki.page}»)`;
+          } else {
+            ref = wiki.tracks;
+            label = `Wikipedia («${wiki.page}»)`;
+          }
+        }
+      } catch {
+        /* Wikipedia optional */
+      }
+    }
+    const relTotal = ref.reduce((n, t) => n + t.length, 0);
     if (auto && relTotal > 0 && Math.abs(relTotal - state.mp3.duration) / state.mp3.duration > 0.1) {
       mbStatus('Keine sicher passende Ausgabe gefunden – bitte unten die richtige antippen.');
       return;
@@ -698,33 +801,7 @@ async function mbApply(r, auto = false) {
     $('f-album').value = rel.album;
     if (rel.year) $('f-year').value = rel.year;
     if (rel.genre) $('f-genre').value = rel.genre;
-
-    const notes = [];
-    const dur = state.mp3.duration;
-    const total = rel.tracks.reduce((s, t) => s + t.length, 0);
-    const lengthsKnown = rel.tracks.length > 1 && rel.tracks.every((t) => t.length > 0);
-    if (rel.tracks.length === state.tracks.length) {
-      rel.tracks.forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist }));
-      notes.push(`Titel für alle ${rel.tracks.length} Stücke übernommen, Schnitte unverändert.`);
-    } else if (lengthsKnown) {
-      // Schnitte aus den Tracklängen berechnen, auf die Dateilänge skalieren und auf Pausen einrasten
-      const scale = Math.abs(total - dur) / dur < 0.1 ? dur / total : 1;
-      let acc = 0;
-      const list = rel.tracks.map((t) => {
-        const start = acc * scale;
-        acc += t.length;
-        return { start, title: t.title, artist: t.artist };
-      });
-      list.forEach((t, i) => { if (i > 0) t.start = snapToQuiet(t.start, 4); });
-      setTracks(list);
-      notes.push(`${rel.tracks.length} Stücke anhand der Tracklängen geschnitten (auf Pausen eingerastet) – bitte kurz prüfen.`);
-    } else {
-      rel.tracks.slice(0, state.tracks.length).forEach((t, i) => Object.assign(state.tracks[i], { title: t.title, artist: t.artist }));
-      notes.push(`Achtung: Die Ausgabe hat ${rel.tracks.length} Tracks, du hast ${state.tracks.length} Stücke. Titel der Reihe nach übernommen.`);
-    }
-    if (total > 0 && Math.abs(total - dur) / dur > 0.05) notes.push(`Gesamtlänge laut MusicBrainz ${formatTime(total)}, Datei ${formatTime(dur)} – evtl. andere Ausgabe.`);
-    renderTracks();
-    invalidate();
+    const notes = applyReference(ref, label);
 
     mbStatus(notes.join(' ') + ' Lade Cover …');
     const cover = await loadCover(rel.id, rel.releaseGroup);
@@ -739,6 +816,7 @@ async function mbApply(r, auto = false) {
 }
 
 $('mb-search').addEventListener('click', mbSearch);
+$('wiki-search').addEventListener('click', () => wikiApply(false));
 for (const id of ['mb-artist', 'mb-album']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') mbSearch(); });
 $('mb-results').addEventListener('click', (e) => {
   const b = e.target.closest('button');
