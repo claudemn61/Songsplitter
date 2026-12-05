@@ -72,8 +72,14 @@
         </label>
       </div>
 
-      <canvas id="wave" height="90"></canvas>
-      <p class="hint">Tippe in die Wellenform, um dort einen Schnitt zu setzen.</p>
+      <canvas id="wave" height="120"></canvas>
+      <div class="zoom-bar">
+        <button id="zoom-out" class="zoom" aria-label="Herauszoomen">−</button>
+        <span id="zoom-label"></span>
+        <button id="zoom-in" class="zoom" aria-label="Hineinzoomen">+</button>
+        <button id="zoom-reset" class="link">Ganz</button>
+      </div>
+      <p class="hint">Tippen setzt einen Schnitt. Zwei Finger spreizen = zoomen, mit einem Finger wischen = verschieben.</p>
       <audio id="player" preload="none"></audio>
     </section>
 
