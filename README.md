@@ -13,7 +13,9 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
   - automatische **Stille-Erkennung** (Schwelle, Mindestpause, Mindestlänge einstellbar),
   - **Zeitmarken** als Text, z. B. eine kopierte Trackliste (`3:45 Titel`, `[1:02:03] Künstler - Titel`, `1. Titel (12:30)`),
   - **Cue-Datei** (inkl. Album, Künstler, Genre, Jahr),
-  - Tippen in die **Wellenform** (rastet auf die leiseste Stelle in der Nähe ein).
+  - Tippen in die **Wellenform** (rastet auf die leiseste Stelle in der Nähe ein). Die Wellenform ist **zoombar**:
+    zwei Finger spreizen/zusammenziehen, mit einem Finger wischen; am Mac Trackpad-Pinch und seitliches Wischen;
+    dazu Knöpfe −/+/Ganz und eine Zeitachse.
 - **Metadaten & Cover automatisch** aus [MusicBrainz](https://musicbrainz.org) und dem Cover Art Archive:
   Nach dem Laden wird automatisch gesucht (Begriffe aus den Tags oder dem Dateinamen «Künstler - Album.mp3»);
   eine eindeutig passende Ausgabe wird direkt übernommen, sonst passende Ausgabe antippen → Albumkünstler, Album, Jahr, Genre, alle Titel (inkl. Gastkünstler)

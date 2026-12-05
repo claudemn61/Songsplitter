@@ -123,6 +123,7 @@ async function loadFile(file) {
     `${formatTime(mp3.duration)} · ${mb(file.size)} · ${mp3.sampleRate / 1000} kHz · ` +
     `${mp3.channels === 1 ? 'Mono' : 'Stereo'} · ~${kbps} kbit/s${mp3.infoFrame ? ' (VBR-Header)' : ''}`;
 
+  view = null;
   state.cutSource = 'none';
   state.tracks = [{ start: 0, title: '', artist: '' }]; // Titel der Gesamtdatei passt nicht zum ersten Stück
   $('tracklist').value = '';
@@ -597,9 +598,44 @@ function togglePlay(i) {
 player.addEventListener('ended', stopPlayback);
 player.addEventListener('timeupdate', drawWave);
 
-// ---------- Wellenform ----------
+// ---------- Wellenform (zoombar: Fingerspreizen, Wischen, Trackpad) ----------
 
 const canvas = $('wave');
+const MIN_SPAN = 4; // kleinster sichtbarer Ausschnitt in Sekunden
+let view = null; // {t0, span} – null = ganze Datei
+
+function viewRange() {
+  const dur = state.mp3.duration;
+  if (!view) return { t0: 0, span: dur };
+  const span = Math.min(dur, Math.max(Math.min(MIN_SPAN, dur), view.span));
+  const t0 = Math.min(Math.max(0, view.t0), dur - span);
+  return { t0, span };
+}
+
+function setView(t0, span) {
+  const dur = state.mp3.duration;
+  span = Math.min(dur, Math.max(Math.min(MIN_SPAN, dur), span));
+  t0 = Math.min(Math.max(0, t0), dur - span);
+  view = span >= dur - 0.001 ? null : { t0, span };
+  drawWave();
+}
+
+function resetView() {
+  view = null;
+  drawWave();
+}
+
+/** Zoomen um den Faktor f (>1 = hinein) mit festem Punkt bei Zeit tc. */
+function zoomAt(tc, f) {
+  const { t0, span } = viewRange();
+  const ns = span / f;
+  setView(tc - ((tc - t0) / span) * ns, ns);
+}
+
+function niceStep(span, w) {
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  return steps.find((s) => span / s <= w / 70) || 3600;
+}
 
 function drawWave() {
   if (!state.mp3 || canvas.offsetParent === null) return;
@@ -613,40 +649,59 @@ function drawWave() {
   g.clearRect(0, 0, w, h);
   const css = getComputedStyle(document.documentElement);
   const dur = state.mp3.duration;
-  const x = (t) => (t / dur) * w;
+  const { t0, span } = viewRange();
+  const x = (t) => ((t - t0) / span) * w;
+  const axis = 14; // Platz für die Zeitachse unten
+  const wh = h - axis; // Höhe der Wellenform
+  const visible = (t) => t >= t0 - span * 0.01 && t <= t0 + span * 1.01;
 
   if (state.levels) {
     const L = state.levels;
     const thr = Number($('thr').value);
     g.fillStyle = css.getPropertyValue('--wave');
     for (let px = 0; px < w; px++) {
-      const i0 = Math.floor((px / w) * L.length);
-      const i1 = Math.max(i0 + 1, Math.floor(((px + 1) / w) * L.length));
+      const ta = t0 + (px / w) * span;
+      const tb = t0 + ((px + 1) / w) * span;
+      const i0 = Math.floor(ta / WINDOW);
+      const i1 = Math.max(i0 + 1, Math.floor(tb / WINDOW));
       let m = -100;
       for (let i = i0; i < i1 && i < L.length; i++) if (L[i] > m) m = L[i];
       const v = Math.max(0, (m + 60) / 60);
-      const bh = v * (h - 8);
-      g.fillRect(px, (h - bh) / 2, 1, Math.max(1, bh));
+      const bh = v * (wh - 6);
+      g.fillRect(px, (wh - bh) / 2, 1, Math.max(1, bh));
     }
     // Schwellenlinie (oben/unten symmetrisch)
-    const tv = Math.max(0, (thr + 60) / 60) * (h - 8);
+    const tv = Math.max(0, (thr + 60) / 60) * (wh - 6);
     g.fillStyle = 'rgba(128,128,128,.25)';
-    g.fillRect(0, (h - tv) / 2, w, tv);
+    g.fillRect(0, (wh - tv) / 2, w, tv);
     // Vorschlag aus Stille-Erkennung
     g.strokeStyle = css.getPropertyValue('--muted');
     g.setLineDash([3, 3]);
     g.lineWidth = 1;
     for (const c of silenceCuts()) {
+      if (!visible(c)) continue;
       g.beginPath();
       g.moveTo(Math.round(x(c)) + 0.5, 0);
-      g.lineTo(Math.round(x(c)) + 0.5, h);
+      g.lineTo(Math.round(x(c)) + 0.5, wh);
       g.stroke();
     }
     g.setLineDash([]);
   } else {
     g.fillStyle = css.getPropertyValue('--muted');
     g.font = '13px -apple-system, sans-serif';
-    g.fillText('Wellenform wird berechnet …', 10, h / 2 + 4);
+    g.fillText('Wellenform wird berechnet …', 10, wh / 2 + 4);
+  }
+
+  // Zeitachse
+  g.fillStyle = css.getPropertyValue('--muted');
+  g.font = '10px -apple-system, sans-serif';
+  const step = niceStep(span, w);
+  for (let t = Math.ceil(t0 / step) * step; t <= t0 + span; t += step) {
+    const px = Math.round(x(t));
+    g.fillRect(px, wh, 1, 3);
+    const label = formatTime(t, step < 1);
+    const lw = g.measureText(label).width;
+    if (px - lw / 2 > 0 && px + lw / 2 < w) g.fillText(label, px - lw / 2, h - 2);
   }
 
   // Gesetzte Schnitte
@@ -655,21 +710,34 @@ function drawWave() {
   g.fillStyle = css.getPropertyValue('--cut');
   g.font = '600 10px -apple-system, sans-serif';
   state.tracks.forEach((t, i) => {
-    if (i === 0) return;
+    if (i === 0 || !visible(t.start)) return;
     const px = Math.round(x(t.start));
     g.beginPath();
     g.moveTo(px, 0);
-    g.lineTo(px, h);
+    g.lineTo(px, wh);
     g.stroke();
     g.fillText(String(i + 1), px + 3, 11);
   });
 
-  // Abspielposition
+  // Abspielposition (läuft beim Zoomen mit)
   if (state.playing >= 0) {
     const t = state.tracks[state.playing].start + (player.currentTime || 0);
+    if (view && !pointers.size && (t < t0 || t > t0 + span)) return setView(t - span * 0.1, span);
     g.fillStyle = css.getPropertyValue('--text');
-    g.fillRect(Math.round(x(t)), 0, 2, h);
+    g.fillRect(Math.round(x(t)), 0, 2, wh);
   }
+
+  // Übersicht: sichtbarer Ausschnitt
+  if (view) {
+    g.fillStyle = 'rgba(128,128,128,.25)';
+    g.fillRect(0, h - 3, w, 3);
+    g.fillStyle = css.getPropertyValue('--accent');
+    g.fillRect((t0 / dur) * w, h - 3, Math.max(3, (span / dur) * w), 3);
+  }
+  $('zoom-label').textContent = view ? `${formatTime(t0)} – ${formatTime(t0 + span)}` : 'Ganze Datei';
+  $('zoom-reset').disabled = !view;
+  $('zoom-out').disabled = !view;
+  $('zoom-in').disabled = span <= Math.min(MIN_SPAN, dur) + 0.001;
 }
 
 /** Sucht die leiseste Stelle im Umkreis von radius Sekunden. */
@@ -687,13 +755,97 @@ function snapToQuiet(t, radius) {
   return ((a + b) / 2 + 0.5) * WINDOW;
 }
 
-canvas.addEventListener('click', (e) => {
-  if (!state.mp3) return;
+// --- Gesten: 1 Finger tippen = Schnitt, 1 Finger wischen = verschieben, 2 Finger = zoomen
+const pointers = new Map();
+let gesture = null;
+
+function timeAtX(clientX) {
   const r = canvas.getBoundingClientRect();
-  let t = ((e.clientX - r.left) / r.width) * state.mp3.duration;
-  // Auf die leiseste Stelle in der Nähe einrasten (Finger sind ungenau)
-  addCut(snapToQuiet(t, Math.max(1, (3 / r.width) * state.mp3.duration)));
+  const { t0, span } = viewRange();
+  return t0 + ((clientX - r.left) / r.width) * span;
+}
+
+function startGesture() {
+  const pts = [...pointers.values()];
+  const { t0, span } = viewRange();
+  if (pts.length >= 2) {
+    const [a, b] = pts;
+    const cx = (a.x + b.x) / 2;
+    gesture = { type: 'pinch', dist: Math.max(10, Math.abs(a.x - b.x)), tc: timeAtX(cx), span, moved: true };
+  } else if (pts.length === 1) {
+    gesture = { type: gesture ? 'pan-after-pinch' : 'pan', x: pts[0].x, t0, span, moved: gesture?.moved || false, downAt: Date.now() };
+  } else {
+    gesture = null;
+  }
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!state.mp3) return;
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX });
+  startGesture();
 });
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId) || !gesture) return;
+  pointers.get(e.pointerId).x = e.clientX;
+  const pts = [...pointers.values()];
+  const r = canvas.getBoundingClientRect();
+  if (gesture.type === 'pinch' && pts.length >= 2) {
+    const [a, b] = pts;
+    const dist = Math.max(10, Math.abs(a.x - b.x));
+    const span = gesture.span * (gesture.dist / dist);
+    const f = ((a.x + b.x) / 2 - r.left) / r.width; // Mitte zwischen den Fingern bleibt fest
+    setView(gesture.tc - f * span, span);
+  } else if (pts.length === 1) {
+    const dx = pts[0].x - gesture.x;
+    if (Math.abs(dx) > 6) gesture.moved = true;
+    if (gesture.moved) setView(gesture.t0 - (dx / r.width) * gesture.span, gesture.span);
+  }
+});
+
+function endPointer(e) {
+  if (!pointers.has(e.pointerId)) return;
+  const wasTap = gesture && gesture.type === 'pan' && !gesture.moved && pointers.size === 1 && e.type === 'pointerup';
+  pointers.delete(e.pointerId);
+  if (wasTap) {
+    const r = canvas.getBoundingClientRect();
+    const { span } = viewRange();
+    const t = timeAtX(e.clientX);
+    // Auf die leiseste Stelle in der Nähe einrasten (Finger sind ungenau) – Radius ~6 px
+    addCut(snapToQuiet(t, Math.max(0.15, (6 / r.width) * span)));
+  }
+  if (pointers.size) startGesture();
+  else gesture = null;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+
+// Safari: eigene Pinch-Gesten nicht als Seitenzoom behandeln
+canvas.addEventListener('gesturestart', (e) => e.preventDefault());
+
+// Mac-Trackpad / Mausrad: Pinch (ctrlKey) zoomt, seitliches Wischen verschiebt
+canvas.addEventListener('wheel', (e) => {
+  if (!state.mp3) return;
+  if (e.ctrlKey) {
+    e.preventDefault();
+    zoomAt(timeAtX(e.clientX), Math.exp(-e.deltaY * 0.01));
+  } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && view) {
+    e.preventDefault();
+    const { t0, span } = viewRange();
+    setView(t0 + (e.deltaX / canvas.clientWidth) * span, span);
+  }
+}, { passive: false });
+
+$('zoom-in').addEventListener('click', () => {
+  const { t0, span } = viewRange();
+  zoomAt(t0 + span / 2, 2.5);
+});
+$('zoom-out').addEventListener('click', () => {
+  const { t0, span } = viewRange();
+  zoomAt(t0 + span / 2, 1 / 2.5);
+});
+$('zoom-reset').addEventListener('click', resetView);
 
 window.addEventListener('resize', drawWave);
 
