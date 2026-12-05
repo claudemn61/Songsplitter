@@ -9,10 +9,11 @@ import { findWikipediaTracks } from './wikipedia.js';
 const $ = (id) => document.getElementById(id);
 
 const state = {
+  mode: 'split', // split = lange Datei aufteilen | tag = Einzeltitel taggen
   file: null,
   mp3: null,
   levels: null,
-  tracks: [], // {start, title, artist}
+  tracks: [], // {start, title, artist, item?} – item nur im Einzeltitel-Modus
   cutSource: 'none', // none | silence | manual | reference
   cover: null, // {mime, data}
   built: null,
@@ -152,6 +153,179 @@ async function loadFile(file) {
   autoApply(mp3);
 }
 
+// ---------- Einzeltitel-Modus ----------
+
+function resetSession() {
+  stopPlayback();
+  invalidate();
+  state.file = null;
+  state.mp3 = null;
+  state.levels = null;
+  state.tracks = [];
+  state.cutSource = 'none';
+  for (const id of ['step-cuts', 'step-tracks', 'step-export']) $(id).hidden = true;
+  $('file-info').hidden = true;
+  $('drop-text').textContent = state.mode === 'tag' ? 'Tippen, um MP3s auszuwählen (mehrere möglich)' : 'Tippen, um eine MP3 auszuwählen';
+}
+
+function setMode(mode) {
+  if (mode === state.mode) return;
+  state.mode = mode;
+  document.querySelectorAll('.mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  document.body.classList.toggle('tagmode', mode === 'tag');
+  $('file').multiple = mode === 'tag';
+  $('add-track').hidden = mode === 'tag';
+  $('clear-tracks').hidden = mode === 'tag';
+  document.querySelector('#step-tracks .num').textContent = mode === 'tag' ? '2' : '3';
+  document.querySelector('#step-export .num').textContent = mode === 'tag' ? '3' : '4';
+  showError('');
+  resetSession();
+}
+
+document.querySelectorAll('.mode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+/** Titel aus dem Dateinamen raten: «03 - Künstler - Titel.mp3» → «Titel» */
+function titleFromName(name, albumArtist) {
+  let t = name.replace(/\.mp3$/i, '').replace(/_/g, ' ').trim();
+  t = t.replace(/^\d{1,3}(?:[-.]\d{1,3})?[\s.)\-–]+/, '');
+  const p = t.split(/\s+[-–—]\s+/);
+  if (p.length > 1 && albumArtist && p[0].toLowerCase() === albumArtist.toLowerCase()) t = p.slice(1).join(' - ');
+  return t.trim();
+}
+
+function mostCommon(values) {
+  const count = new Map();
+  for (const v of values) if (v) count.set(v, (count.get(v) || 0) + 1);
+  return [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+
+/** Mehrere fertige MP3s einlesen, um nur ihre Tags zu bearbeiten. */
+async function loadSingles(files) {
+  showError('');
+  stopPlayback();
+  invalidate();
+  const session = { duration: 0, tagmode: true };
+  state.mp3 = session;
+  state.levels = null;
+  state.file = null;
+  $('drop-text').textContent = files.length === 1 ? files[0].name : `${files.length} Dateien`;
+  $('file-info').hidden = false;
+  const items = [];
+  const failed = [];
+  for (const [k, file] of files.entries()) {
+    $('file-info').textContent = `Lese ${k + 1} von ${files.length} …`;
+    setProgress($('analyze-progress'), (k + 1) / files.length);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const mp3 = analyzeMp3(bytes);
+      items.push({ file, mp3, tags: readId3(bytes), duration: mp3.duration });
+    } catch {
+      failed.push(file.name);
+    }
+    if (state.mp3 !== session) return; // inzwischen neu gewählt
+  }
+  setProgress($('analyze-progress'), null);
+  if (!items.length) {
+    $('file-info').textContent = '';
+    return showError('Keine lesbaren MP3-Dateien ausgewählt.');
+  }
+
+  // Album-Angaben: häufigster Wert über alle Dateien
+  const albumArtist = mostCommon(items.map((it) => it.tags.albumArtist || it.tags.artist));
+  $('f-albumartist').value = albumArtist;
+  $('f-album').value = mostCommon(items.map((it) => it.tags.album));
+  $('f-genre').value = mostCommon(items.map((it) => it.tags.genre));
+  $('f-year').value = mostCommon(items.map((it) => it.tags.year));
+  $('f-comment').value = mostCommon(items.map((it) => it.tags.comment));
+  setCover(items.find((it) => it.tags.cover)?.tags.cover || null);
+
+  // Reihenfolge: vorhandene Disc-/Tracknummern, sonst Dateiname
+  items.sort((a, b) => (a.tags.disc || 1) - (b.tags.disc || 1) || (a.tags.track || 999) - (b.tags.track || 999) ||
+    a.file.name.localeCompare(b.file.name, 'de', { numeric: true }));
+
+  state.tracks = items.map((it) => ({
+    start: 0,
+    item: it,
+    title: it.tags.title || titleFromName(it.file.name, albumArtist),
+    artist: it.tags.artist && it.tags.artist !== albumArtist ? it.tags.artist : '',
+  }));
+  session.duration = items.reduce((n, it) => n + it.duration, 0);
+  state.cutSource = 'manual';
+
+  const size = items.reduce((n, it) => n + it.file.size, 0);
+  $('file-info').textContent = `${items.length} ${items.length === 1 ? 'Titel' : 'Titel'} · ${formatTime(session.duration)} · ${mb(size)}` +
+    (failed.length ? ` · nicht lesbar: ${failed.join(', ')}` : '');
+  $('step-cuts').hidden = true;
+  $('step-tracks').hidden = false;
+  $('step-export').hidden = false;
+  renderTracks();
+
+  // Suchbegriffe: Tags, sonst Ordner-/Dateiname «Künstler - Album»
+  const firstName = items[0].file.name.replace(/\.mp3$/i, '').replace(/_/g, ' ');
+  const parts = firstName.split(/\s+[-–—]\s+/);
+  $('mb-artist').value = albumArtist || (parts.length > 2 ? parts[0] : '');
+  $('mb-album').value = $('f-album').value || (parts.length > 2 ? parts[1] : '');
+  $('mb-results').textContent = '';
+  mbResults = [];
+  $('mb-box').open = true;
+  if ($('mb-artist').value || $('mb-album').value) {
+    await mbSearch();
+    autoApply(session);
+  } else {
+    mbStatus('Künstler und Album eingeben und suchen – dann werden Titel, Genre, Jahr und Cover ergänzt.');
+  }
+}
+
+/**
+ * Einzeltitel: offizielle Trackliste den Dateien zuordnen – bevorzugt über die Länge
+ * (dann stimmt es auch bei falscher Reihenfolge oder nur einem Teil des Albums).
+ */
+function applyReferenceToFiles(ref, label) {
+  const notes = [];
+  const n = state.tracks.length;
+  const lengthsKnown = ref.length > 0 && ref.every((t) => t.length > 0);
+  let matched = null;
+  if (lengthsKnown) {
+    // Paare nach Längenabweichung sortieren und eindeutig zuordnen (Toleranz 3 s)
+    const pairs = [];
+    state.tracks.forEach((t, i) => ref.forEach((r, j) => {
+      const d = Math.abs(r.length - t.item.duration);
+      if (d <= 3) pairs.push([d, i, j]);
+    }));
+    pairs.sort((a, b) => a[0] - b[0]);
+    const fileTo = new Map();
+    const usedRef = new Set();
+    for (const [, i, j] of pairs) if (!fileTo.has(i) && !usedRef.has(j)) { fileTo.set(i, j); usedRef.add(j); }
+    // Bei gleicher Länge mehrerer Tracks lieber die bisherige Reihenfolge nehmen, wenn sie ebenfalls passt
+    const orderFits = n === ref.length && state.tracks.every((t, i) => Math.abs(ref[i].length - t.item.duration) <= 3);
+    if (orderFits) matched = state.tracks.map((_, i) => i);
+    else if (fileTo.size === n) matched = state.tracks.map((_, i) => fileTo.get(i));
+  }
+
+  if (matched) {
+    state.tracks.forEach((t, i) => {
+      const r = ref[matched[i]];
+      Object.assign(t, { title: r.title, artist: r.artist || '', refIndex: matched[i] });
+    });
+    state.tracks.sort((a, b) => a.refIndex - b.refIndex);
+    notes.push(n === ref.length
+      ? `Alle ${n} Titel anhand der Länge zugeordnet (${label}) und in Album-Reihenfolge gebracht.`
+      : `${n} von ${ref.length} Titeln anhand der Länge zugeordnet (${label}).`);
+    // Tracknummer wie auf dem Album, auch wenn nur ein Teil vorliegt
+    state.tracks.forEach((t) => (t.trackNo = n === ref.length ? 0 : t.refIndex + 1));
+    state.trackTotal = ref.length;
+  } else if (n === ref.length) {
+    ref.forEach((r, i) => Object.assign(state.tracks[i], { title: r.title, artist: r.artist || '' }));
+    notes.push(`Titel der Reihe nach übernommen (${label}) – die Längen passen nicht genau, bitte Reihenfolge prüfen (↑).`);
+    state.tracks.forEach((t) => (t.trackNo = 0));
+  } else {
+    notes.push(`${label} nennt ${ref.length} Tracks, du hast ${n} Dateien, und die Längen passen nicht – Titel nicht übernommen. Andere Ausgabe wählen?`);
+  }
+  renderTracks();
+  invalidate();
+  return notes;
+}
+
 // ---------- Cover ----------
 
 function setCover(cover) {
@@ -256,6 +430,7 @@ function afterCutsChanged() {
 }
 
 function trackEnd(i) {
+  if (state.mode === 'tag') return state.tracks[i].item.duration;
   return i + 1 < state.tracks.length ? state.tracks[i + 1].start : state.mp3.duration;
 }
 
@@ -270,16 +445,26 @@ function renderTracks() {
     li.dataset.i = i;
     li.querySelector('.tno').textContent = String(i + 1).padStart(2, '0');
     const start = li.querySelector('.t-start');
-    start.value = formatTime(t.start, i > 0);
-    start.disabled = i === 0;
-    li.querySelector('.t-len').textContent = formatTime(trackEnd(i) - t.start);
+    if (state.mode === 'tag') {
+      start.hidden = true;
+      const f = li.querySelector('.t-file');
+      f.hidden = false;
+      f.textContent = t.item.file.name;
+      li.querySelector('.t-len').textContent = formatTime(t.item.duration);
+      li.querySelector('.up').hidden = i === 0;
+      li.querySelector('.del').setAttribute('aria-label', 'Datei entfernen');
+    } else {
+      start.value = formatTime(t.start, i > 0);
+      start.disabled = i === 0;
+      li.querySelector('.t-len').textContent = formatTime(trackEnd(i) - t.start);
+      li.querySelector('.del').hidden = i === 0;
+    }
     li.querySelector('.t-title').value = t.title;
     li.querySelector('.t-artist').value = t.artist;
-    li.querySelector('.del').hidden = i === 0;
     if (i === state.playing) li.classList.add('playing');
     ol.append(li);
   });
-  $('track-count').textContent = `${state.tracks.length} ${state.tracks.length === 1 ? 'Stück' : 'Stücke'}`;
+  $('track-count').textContent = `${state.tracks.length} ${state.mode === 'tag' ? (state.tracks.length === 1 ? 'Datei' : 'Dateien') : state.tracks.length === 1 ? 'Stück' : 'Stücke'}`;
 }
 
 $('tracks').addEventListener('input', (e) => {
@@ -313,7 +498,19 @@ $('tracks').addEventListener('click', (e) => {
   const li = e.target.closest('.track');
   if (!li) return;
   const i = Number(li.dataset.i);
-  if (e.target.classList.contains('del')) {
+  if (state.mode === 'tag' && e.target.classList.contains('del')) {
+    stopPlayback();
+    state.tracks.splice(i, 1);
+    if (!state.tracks.length) return resetSession();
+    state.mp3.duration = state.tracks.reduce((n, t) => n + t.item.duration, 0);
+    invalidate();
+    renderTracks();
+  } else if (e.target.classList.contains('up')) {
+    stopPlayback();
+    [state.tracks[i - 1], state.tracks[i]] = [state.tracks[i], state.tracks[i - 1]];
+    invalidate();
+    renderTracks();
+  } else if (e.target.classList.contains('del')) {
     // Schnitt entfernen = Stück mit dem vorherigen zusammenführen
     const [removed] = state.tracks.splice(i, 1);
     const prev = state.tracks[i - 1];
@@ -357,10 +554,14 @@ function togglePlay(i) {
   const was = state.playing;
   stopPlayback();
   if (was === i) return;
-  const mp3 = state.mp3;
-  const a = timeToFrame(mp3, state.tracks[i].start);
-  const b = timeToFrame(mp3, trackEnd(i));
-  state.playUrl = URL.createObjectURL(new Blob([frameBytes(mp3, a, b)], { type: 'audio/mpeg' }));
+  if (state.mode === 'tag') {
+    state.playUrl = URL.createObjectURL(state.tracks[i].item.file);
+  } else {
+    const mp3 = state.mp3;
+    const a = timeToFrame(mp3, state.tracks[i].start);
+    const b = timeToFrame(mp3, trackEnd(i));
+    state.playUrl = URL.createObjectURL(new Blob([frameBytes(mp3, a, b)], { type: 'audio/mpeg' }));
+  }
   state.playing = i;
   player.src = state.playUrl;
   player.play().catch(() => stopPlayback());
@@ -480,10 +681,19 @@ function buildFiles() {
   const files = [];
   const usedNames = new Set();
   state.tracks.forEach((t, i) => {
-    const a = timeToFrame(mp3, t.start);
-    const b = timeToFrame(mp3, trackEnd(i));
-    if (b <= a) return;
-    const audio = frameBytes(mp3, a, b);
+    let audio;
+    let info = null;
+    if (state.mode === 'tag') {
+      // Audio unverändert übernehmen (inkl. VBR-Header), nur alte Tags ersetzen
+      const m = t.item.mp3;
+      audio = m.bytes.subarray(m.infoFrame ? Math.min(m.infoFrame.offset, m.frameOffsets[0]) : m.frameOffsets[0], m.frameOffsets[m.frameCount]);
+    } else {
+      const a = timeToFrame(mp3, t.start);
+      const b = timeToFrame(mp3, trackEnd(i));
+      if (b <= a) return;
+      audio = frameBytes(mp3, a, b);
+      info = makeInfoFrame(mp3, b - a, audio.length);
+    }
     const title = t.title.trim() || `Track ${i + 1}`;
     const id3 = buildId3({
       title,
@@ -493,13 +703,13 @@ function buildFiles() {
       genre: alb.genre,
       year: alb.year,
       comment: alb.comment,
-      track: i + 1,
-      trackTotal: total,
+      track: t.trackNo || i + 1,
+      trackTotal: (t.trackNo && state.trackTotal) || total,
       cover: state.cover,
     });
-    const info = makeInfoFrame(mp3, b - a, audio.length);
     const parts = info ? [id3, info, audio] : [id3, audio];
-    let name = `${String(i + 1).padStart(digits, '0')} - ${sanitize(title)}`;
+    const no = t.trackNo || i + 1;
+    let name = `${String(no).padStart(digits, '0')} - ${sanitize(title)}`;
     while (usedNames.has(name.toLowerCase())) name += '_';
     usedNames.add(name.toLowerCase());
     files.push({ name: name + '.mp3', parts });
@@ -512,7 +722,7 @@ $('build').addEventListener('click', () => {
   stopPlayback();
   try {
     const alb = albumFields();
-    const folder = sanitize([alb.albumArtist, alb.album].filter(Boolean).join(' - ') || state.file.name.replace(/\.mp3$/i, ''));
+    const folder = sanitize([alb.albumArtist, alb.album].filter(Boolean).join(' - ') || (state.mode === 'tag' ? 'Getaggte Titel' : state.file.name.replace(/\.mp3$/i, '')));
     const entries = buildFiles();
     const files = entries.map((e) => new File(e.parts, e.name, { type: 'audio/mpeg' }));
     const zip = makeZip(entries.map((e) => ({ name: `${folder}/${e.name}`, parts: e.parts })));
@@ -566,8 +776,11 @@ $('save-dir').addEventListener('click', async () => {
 // ---------- Ereignisse ----------
 
 $('file').addEventListener('change', (e) => {
-  const f = e.target.files[0];
-  if (f) loadFile(f);
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  if (state.mode === 'tag') loadSingles(files);
+  else loadFile(files[0]);
 });
 
 const drop = $('drop');
@@ -579,8 +792,10 @@ drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', (e) => {
   e.preventDefault();
   drop.classList.remove('over');
-  const f = e.dataTransfer.files[0];
-  if (f) loadFile(f);
+  const files = [...e.dataTransfer.files].filter((f) => /\.mp3$/i.test(f.name) || f.type === 'audio/mpeg');
+  if (!files.length) return;
+  if (state.mode === 'tag') loadSingles(files);
+  else loadFile(files[0]);
 });
 
 document.querySelectorAll('.tab').forEach((tab) =>
@@ -688,7 +903,9 @@ function autoApply(mp3) {
   if (state.mp3 !== mp3) return;
   if (mbResults.length) renderMbResults(); // ✓-Markierungen zur aktuellen Stückzahl
   const good = mbResults.filter((r) => r.score >= 90);
-  const best = good.find((r) => r.trackCount === state.tracks.length) || (good[0]?.score === 100 ? good[0] : null);
+  const best = good.find((r) => r.trackCount === state.tracks.length) ||
+    (state.mode === 'tag' ? good.find((r) => r.trackCount >= state.tracks.length) : null) ||
+    (good[0]?.score === 100 ? good[0] : null);
   if (best) mbApply(best, true);
   else wikiApply(true); // nichts Eindeutiges in MusicBrainz → Wikipedia versuchen
 }
@@ -699,6 +916,7 @@ function autoApply(mp3) {
  * oder die Schnitte wurden von Hand gesetzt.
  */
 function applyReference(ref, label) {
+  if (state.mode === 'tag') return applyReferenceToFiles(ref, label);
   const notes = [];
   const dur = state.mp3.duration;
   const total = ref.reduce((s, t) => s + t.length, 0);
@@ -740,6 +958,11 @@ function applyReference(ref, label) {
   return notes;
 }
 
+/** Einzeltitel: passt jede Datei der Länge nach zu einem Track? */
+const filesMatch = (ref) =>
+  ref.every((r) => r.length > 0) &&
+  state.tracks.every((t) => ref.some((r) => Math.abs(r.length - t.item.duration) <= 3));
+
 const lengthsFit = (tracks) => {
   const total = tracks.reduce((n, t) => n + t.length, 0);
   return tracks.length > 1 && tracks.every((t) => t.length > 0) && Math.abs(total - state.mp3.duration) / state.mp3.duration < 0.1;
@@ -757,7 +980,7 @@ async function wikiApply(auto = false) {
     const wiki = await findWikipediaTracks(artist, album);
     if (state.mp3 !== mp3) return;
     if (!wiki) return mbStatus('Keine Trackliste mit Längen in Wikipedia gefunden. Ausgabe oben auswählen oder Zeitmarken eingeben.');
-    if (auto && !lengthsFit(wiki.tracks)) return mbStatus(`Wikipedia-Artikel «${wiki.page}» passt nicht zur Dateilänge – bitte selbst wählen.`);
+    if (auto && !(state.mode === 'tag' ? filesMatch(wiki.tracks) : lengthsFit(wiki.tracks))) return mbStatus(`Wikipedia-Artikel «${wiki.page}» passt nicht zur Dateilänge – bitte selbst wählen.`);
     const notes = applyReference(wiki.tracks, `Wikipedia («${wiki.page}»)`);
     mbStatus((auto ? 'Automatisch übernommen. ' : '') + notes.join(' '));
   } catch {
@@ -775,11 +998,11 @@ async function mbApply(r, auto = false) {
     let ref = rel.tracks;
     let label = 'MusicBrainz';
     // Fehlen Längen in MusicBrainz oder passen sie nicht? Dann Wikipedia fragen.
-    if (!lengthsFit(ref)) {
+    if (!(state.mode === 'tag' ? filesMatch(ref) : lengthsFit(ref))) {
       mbStatus('MusicBrainz kennt keine passenden Tracklängen – frage Wikipedia …');
       try {
         const wiki = await findWikipediaTracks(rel.albumArtist, rel.album);
-        if (wiki && lengthsFit(wiki.tracks)) {
+        if (wiki && (state.mode === 'tag' ? filesMatch(wiki.tracks) : lengthsFit(wiki.tracks))) {
           if (wiki.tracks.length === ref.length) {
             ref = ref.map((t, i) => ({ ...t, length: wiki.tracks[i].length })); // Titel aus MusicBrainz, Längen aus Wikipedia
             label = `MusicBrainz + Wikipedia («${wiki.page}»)`;
@@ -793,7 +1016,7 @@ async function mbApply(r, auto = false) {
       }
     }
     const relTotal = ref.reduce((n, t) => n + t.length, 0);
-    if (auto && relTotal > 0 && Math.abs(relTotal - state.mp3.duration) / state.mp3.duration > 0.1) {
+    if (auto && state.mode === 'tag' ? !filesMatch(ref) : auto && relTotal > 0 && Math.abs(relTotal - state.mp3.duration) / state.mp3.duration > 0.1) {
       mbStatus('Keine sicher passende Ausgabe gefunden – bitte unten die richtige antippen.');
       return;
     }
