@@ -141,7 +141,7 @@ canvas#wave {
 .t-start { width: 100px !important; flex: none; font-variant-numeric: tabular-nums; }
 .t-start.bad { border-color: var(--accent); }
 .t-len { flex: 1; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
-.play, .del, .up { width: 40px; height: 40px; padding: 0; background: var(--bg); border: 1px solid var(--line); }
+.play, .del, .up, .down { width: 40px; height: 40px; padding: 0; background: var(--bg); border: 1px solid var(--line); }
 .del { color: var(--muted); }
 .track input { padding: 7px 10px; }
 

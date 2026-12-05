@@ -25,9 +25,10 @@ Gedacht für Aufnahmen, die du rechtmässig besitzt (gekaufte Alben, selbst geri
   Von Hand gesetzte Schnitte werden nicht überschrieben.
 - **Einzeltitel taggen** (zweiter Modus): mehrere fertige MP3s auswählen; Album-Angaben werden aus den
   vorhandenen Tags übernommen, dann automatisch in MusicBrainz/Wikipedia gesucht. Die Titel werden den Dateien
-  **anhand der Länge** zugeordnet (±3 s) – das klappt auch bei falscher Reihenfolge oder wenn nur ein Teil
+  **zuerst über den Titel** (Dateiname/Tag, tolerant bei Schreibweisen) und **dann über die Länge** (±3 s) zugeordnet;
+  Dateien ohne Treffer behalten ihren Titel – das klappt auch bei falscher Reihenfolge oder wenn nur ein Teil
   des Albums vorliegt (Tracknummern dann wie auf dem Album, z. B. 7/12). Der Ton bleibt unverändert, nur die
-  Tags werden ersetzt. Reihenfolge lässt sich mit ↑ anpassen.
+  Tags werden ersetzt. Reihenfolge lässt sich mit ↑/↓ anpassen.
 - **Vorhören** jedes Stücks genau so, wie es geschnitten wird.
 - **Tags (ID3v2.3)**: Titel, Künstler, Albumkünstler, Album, Genre, Jahr, Kommentar, Tracknummer (n/gesamt), Cover.
   Vorhandene Tags und Cover der Quelldatei werden übernommen. Bei VBR-Dateien bekommt jedes Stück einen

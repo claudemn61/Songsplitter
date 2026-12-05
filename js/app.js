@@ -247,6 +247,7 @@ async function loadSingles(files) {
     start: 0,
     item: it,
     title: it.tags.title || titleFromName(it.file.name, albumArtist),
+    origTitle: it.tags.title || titleFromName(it.file.name, albumArtist), // bleibt für spätere Zuordnungen
     artist: it.tags.artist && it.tags.artist !== albumArtist ? it.tags.artist : '',
   }));
   session.duration = items.reduce((n, it) => n + it.duration, 0);
@@ -276,50 +277,68 @@ async function loadSingles(files) {
   }
 }
 
+/** Titel vergleichbar machen: «Rock’n’Roll» = «Rock 'n' Roll», «—» = «-», Akzente egal. */
+function normTitle(s) {
+  return (s || '')
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+/** 2 = gleicher Titel, 1 = gleicher Kern (ohne Klammerzusatz) oder enthalten, 0 = kein Bezug */
+function titleScore(a, b) {
+  const x = normTitle(a);
+  const y = normTitle(b);
+  if (!x || !y) return 0;
+  if (x === y) return 2;
+  const core = (s) => normTitle(s.replace(/[([].*?[)\]]/g, ''));
+  const cx = core(a);
+  const cy = core(b);
+  if (cx.length >= 4 && cx === cy) return 1;
+  if (Math.min(x.length, y.length) >= 6 && (x.includes(y) || y.includes(x))) return 1;
+  return 0;
+}
+
 /**
- * Einzeltitel: offizielle Trackliste den Dateien zuordnen – bevorzugt über die Länge
- * (dann stimmt es auch bei falscher Reihenfolge oder nur einem Teil des Albums).
+ * Einzeltitel: offizielle Trackliste den Dateien zuordnen.
+ * Zuerst über den Titel (Dateiname/Tag), dann über die Länge (±3 s).
+ * Dateien ohne Treffer behalten ihren Titel – es wird nie blind der Reihe nach überschrieben.
  */
 function applyReferenceToFiles(ref, label) {
   const notes = [];
   const n = state.tracks.length;
-  const lengthsKnown = ref.length > 0 && ref.every((t) => t.length > 0);
-  let matched = null;
-  if (lengthsKnown) {
-    // Paare nach Längenabweichung sortieren und eindeutig zuordnen (Toleranz 3 s)
-    const pairs = [];
-    state.tracks.forEach((t, i) => ref.forEach((r, j) => {
-      const d = Math.abs(r.length - t.item.duration);
-      if (d <= 3) pairs.push([d, i, j]);
-    }));
-    pairs.sort((a, b) => a[0] - b[0]);
-    const fileTo = new Map();
-    const usedRef = new Set();
-    for (const [, i, j] of pairs) if (!fileTo.has(i) && !usedRef.has(j)) { fileTo.set(i, j); usedRef.add(j); }
-    // Bei gleicher Länge mehrerer Tracks lieber die bisherige Reihenfolge nehmen, wenn sie ebenfalls passt
-    const orderFits = n === ref.length && state.tracks.every((t, i) => Math.abs(ref[i].length - t.item.duration) <= 3);
-    if (orderFits) matched = state.tracks.map((_, i) => i);
-    else if (fileTo.size === n) matched = state.tracks.map((_, i) => fileTo.get(i));
-  }
+  const pairs = [];
+  state.tracks.forEach((t, i) =>
+    ref.forEach((r, j) => {
+      const ts = titleScore(t.origTitle, r.title);
+      const d = r.length > 0 ? Math.abs(r.length - t.item.duration) : Infinity;
+      if (ts > 0 || d <= 3) pairs.push({ i, j, ts, d, order: Math.abs(i - j) });
+    })
+  );
+  // Titel schlägt Länge; bei Gleichstand die kleinere Abweichung, dann die bisherige Reihenfolge
+  pairs.sort((a, b) => b.ts - a.ts || a.d - b.d || a.order - b.order);
+  const fileTo = new Map();
+  const usedRef = new Set();
+  for (const p of pairs) if (!fileTo.has(p.i) && !usedRef.has(p.j)) { fileTo.set(p.i, p.j); usedRef.add(p.j); }
 
-  if (matched) {
+  if (fileTo.size) {
     state.tracks.forEach((t, i) => {
-      const r = ref[matched[i]];
-      Object.assign(t, { title: r.title, artist: r.artist || '', refIndex: matched[i] });
+      if (!fileTo.has(i)) { t.refIndex = Infinity; t.trackNo = 0; return; }
+      const r = ref[fileTo.get(i)];
+      Object.assign(t, { title: r.title, artist: r.artist || '', refIndex: fileTo.get(i) });
     });
+    // Album-Reihenfolge; Dateien ohne Treffer ans Ende (stabil)
     state.tracks.sort((a, b) => a.refIndex - b.refIndex);
-    notes.push(n === ref.length
-      ? `Alle ${n} Titel anhand der Länge zugeordnet (${label}) und in Album-Reihenfolge gebracht.`
-      : `${n} von ${ref.length} Titeln anhand der Länge zugeordnet (${label}).`);
-    // Tracknummer wie auf dem Album, auch wenn nur ein Teil vorliegt
-    state.tracks.forEach((t) => (t.trackNo = n === ref.length ? 0 : t.refIndex + 1));
+    const all = fileTo.size === n && n === ref.length;
+    state.tracks.forEach((t) => (t.trackNo = all || t.refIndex === Infinity ? 0 : t.refIndex + 1));
     state.trackTotal = ref.length;
-  } else if (n === ref.length) {
-    ref.forEach((r, i) => Object.assign(state.tracks[i], { title: r.title, artist: r.artist || '' }));
-    notes.push(`Titel der Reihe nach übernommen (${label}) – die Längen passen nicht genau, bitte Reihenfolge prüfen (↑).`);
-    state.tracks.forEach((t) => (t.trackNo = 0));
+    notes.push(fileTo.size === n
+      ? `${n === ref.length ? 'Alle' : `${n} von ${ref.length}`} Titel zugeordnet (${label}) und in Album-Reihenfolge gebracht.`
+      : `${fileTo.size} von ${n} Dateien zugeordnet (${label}); die übrigen behalten ihren Titel und stehen am Ende.`);
   } else {
-    notes.push(`${label} nennt ${ref.length} Tracks, du hast ${n} Dateien, und die Längen passen nicht – Titel nicht übernommen. Andere Ausgabe wählen?`);
+    notes.push(`Weder Titel noch Längen passen zu ${label} – nichts geändert. Andere Ausgabe wählen oder Titel selbst eintragen.`);
   }
   renderTracks();
   invalidate();
@@ -452,6 +471,7 @@ function renderTracks() {
       f.textContent = t.item.file.name;
       li.querySelector('.t-len').textContent = formatTime(t.item.duration);
       li.querySelector('.up').hidden = i === 0;
+      li.querySelector('.down').hidden = i === state.tracks.length - 1;
       li.querySelector('.del').setAttribute('aria-label', 'Datei entfernen');
     } else {
       start.value = formatTime(t.start, i > 0);
@@ -505,11 +525,14 @@ $('tracks').addEventListener('click', (e) => {
     state.mp3.duration = state.tracks.reduce((n, t) => n + t.item.duration, 0);
     invalidate();
     renderTracks();
-  } else if (e.target.classList.contains('up')) {
+  } else if (e.target.classList.contains('up') || e.target.classList.contains('down')) {
     stopPlayback();
-    [state.tracks[i - 1], state.tracks[i]] = [state.tracks[i], state.tracks[i - 1]];
+    const k = e.target.classList.contains('up') ? i - 1 : i + 1;
+    [state.tracks[k], state.tracks[i]] = [state.tracks[i], state.tracks[k]];
+    state.tracks.forEach((t) => (t.trackNo = 0)); // eigene Reihenfolge = eigene Nummern
     invalidate();
     renderTracks();
+    document.querySelector(`.track[data-i="${k}"] .${e.target.classList.contains('up') ? 'up' : 'down'}`)?.focus();
   } else if (e.target.classList.contains('del')) {
     // Schnitt entfernen = Stück mit dem vorherigen zusammenführen
     const [removed] = state.tracks.splice(i, 1);
@@ -960,8 +983,7 @@ function applyReference(ref, label) {
 
 /** Einzeltitel: passt jede Datei der Länge nach zu einem Track? */
 const filesMatch = (ref) =>
-  ref.every((r) => r.length > 0) &&
-  state.tracks.every((t) => ref.some((r) => Math.abs(r.length - t.item.duration) <= 3));
+  state.tracks.every((t) => ref.some((r) => titleScore(t.origTitle, r.title) > 0 || (r.length > 0 && Math.abs(r.length - t.item.duration) <= 3)));
 
 const lengthsFit = (tracks) => {
   const total = tracks.reduce((n, t) => n + t.length, 0);
